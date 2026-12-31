@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http/httptest"
 	"os"
@@ -109,22 +110,27 @@ func TestStrayPreviewNavigation(t *testing.T) {
 	svc, _ := cvSPreviewService(t)
 	token := strings.Repeat("a", 32)
 	tests := []struct {
-		name, method, accept, mode, site, referer, host string
+		name, method, accept, mode, site, origin, referer, host string
 		ok                                              bool
 	}{
-		{"navigate", "GET", "text/html", "navigate", "same-origin", "https://preview.example/preview/" + token + "/page", "preview.example", true},
-		{"head fallback", "HEAD", "text/html", "", "", "https://preview.example/preview/" + token + "/", "preview.example", true},
-		{"not navigation", "POST", "text/html", "", "", "https://preview.example/preview/" + token + "/", "preview.example", false},
-		{"bad referrer", "GET", "text/html", "", "", ":", "preview.example", false},
-		{"cross site", "GET", "text/html", "navigate", "cross-site", "https://preview.example/preview/" + token + "/", "preview.example", false},
-		{"wrong host", "GET", "text/html", "", "", "https://other.example/preview/" + token + "/", "another.example", false},
-		{"wrong path", "GET", "text/html", "", "", "https://preview.example/other", "preview.example", false},
+		{"navigate", "GET", "text/html", "navigate", "same-origin", "", "https://preview.example/preview/" + token + "/page", "preview.example", true},
+		{"head fallback", "HEAD", "text/html", "", "", "", "https://preview.example/preview/" + token + "/", "preview.example", true},
+		{"not navigation", "POST", "text/html", "", "", "", "https://preview.example/preview/" + token + "/", "preview.example", false},
+		{"bad referrer", "GET", "text/html", "", "", "", ":", "preview.example", false},
+		{"cross site", "GET", "text/html", "navigate", "cross-site", "", "https://evil.example/preview/" + token + "/", "preview.example", false},
+		{"cross site origin", "GET", "text/html", "navigate", "cross-site", "https://evil.example", "https://preview.example/preview/" + token + "/", "preview.example", false},
+		{"sandboxed opaque origin", "GET", "text/html", "navigate", "cross-site", "", "https://preview.example/preview/" + token + "/", "preview.example", true},
+		{"wrong host", "GET", "text/html", "", "", "", "https://other.example/preview/" + token + "/", "another.example", false},
+		{"wrong path", "GET", "text/html", "", "", "", "https://preview.example/other", "preview.example", false},
 	}
 	for _, tc := range tests {
 		req := httptest.NewRequest(tc.method, "https://"+tc.host+"/login?q=1", nil)
 		req.Header.Set("Accept", tc.accept)
 		req.Header.Set("Sec-Fetch-Mode", tc.mode)
 		req.Header.Set("Sec-Fetch-Site", tc.site)
+		if tc.origin != "" {
+			req.Header.Set("Origin", tc.origin)
+		}
 		req.Header.Set("Referer", tc.referer)
 		target, ok := svc.StrayNavigationTarget(req)
 		if ok != tc.ok || (ok && !strings.Contains(target, "/login?q=1")) {
@@ -274,7 +280,7 @@ func TestPreviewHostFinalizationBranches(t *testing.T) {
 		t.Fatalf("runner queue = %#v", host.queued)
 	}
 	pending, _ := st.PreviewByRun(runner.ID)
-	svc.OnArchiveTaskCompleted(domain.RunnerTask{RunID: runner.ID, Action: domain.RunnerTaskActionArchivePreview, Status: "failed", Error: "archive failed"})
+	svc.OnArchiveTaskCompleted(domain.RunnerTask{RunID: runner.ID, Action: domain.RunnerTaskActionArchivePreview, Status: "failed", Error: "archive failed", PreviewArchive: &host.queued[0]})
 	if got, _ := st.Preview(pending.ID); got.Status != domain.PreviewFailed {
 		t.Fatalf("failed task preview = %#v", got)
 	}
@@ -849,5 +855,256 @@ func TestPreviewReconcileAndHelpers(t *testing.T) {
 	other := NewService(st, nil, Config{})
 	if got := other.PublicURL("t", req); got != "http://host.example/preview/t/" {
 		t.Fatalf("public URL = %q", got)
+	}
+}
+
+func TestArchiveStaticPreviewLifecycle(t *testing.T) {
+	svc, st := cvSPreviewService(t)
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, "prototype"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "prototype", "index.html"), []byte("<html><body>v1</body></html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "prototype", "styles.css"), []byte("body{color:red}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	svc.SetHost(&cvSPreviewHost{workspace: ws})
+	contractRun := domain.Run{
+		ID:               "run-has-contract",
+		WorkflowSnapshot: domain.WorkflowDefinition{Preview: &domain.PreviewContract{Enabled: true, Kind: "static"}},
+	}
+	if svc.ArchiveStaticPreview(contractRun, "prototype", "index.html", "fp-0") {
+		t.Fatal("ArchiveStaticPreview must not override an explicit preview contract")
+	}
+	run := domain.Run{ID: "run-static-proto", Status: "running", Nodes: map[string]*domain.NodeRun{}}
+	if err := st.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	waitReady := func(prevKey string) domain.RunPreview {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if p, ok := st.PreviewByRun(run.ID); ok && p.Status == domain.PreviewReady && p.StorageKey != "" && p.StorageKey != prevKey {
+				return p
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		p, _ := st.PreviewByRun(run.ID)
+		t.Fatalf("preview did not become ready with new key (prev=%q): %+v", prevKey, p)
+		return domain.RunPreview{}
+	}
+	if !svc.ArchiveStaticPreview(run, "prototype", "index.html", "fp-1") {
+		t.Fatal("expected first ArchiveStaticPreview to start archiving")
+	}
+	p1 := waitReady("")
+	if p1.SourcePath != "prototype" || p1.EntryFile != "index.html" || p1.FileCount != 2 {
+		t.Fatalf("unexpected first preview: %+v", p1)
+	}
+	if svc.ArchiveStaticPreview(run, "prototype", "index.html", "fp-1") {
+		t.Fatal("unchanged fingerprint should not re-archive")
+	}
+	if err := os.WriteFile(filepath.Join(ws, "prototype", "index.html"), []byte("<html><body>v2</body></html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !svc.ArchiveStaticPreview(run, "prototype", "index.html", "fp-2") {
+		t.Fatal("expected changed fingerprint to re-archive")
+	}
+	p2 := waitReady(p1.StorageKey)
+	if p2.ContentSHA256 == p1.ContentSHA256 {
+		t.Fatal("re-archive did not update content hash")
+	}
+	if _, _, ok := st.PreviewBlob(p1.ContentSHA256); ok {
+		t.Fatal("replaced blob should be deleted")
+	}
+	p2.Status = domain.PreviewDeleted
+	if err := st.PutPreview(p2); err != nil {
+		t.Fatal(err)
+	}
+	if svc.ArchiveStaticPreview(run, "prototype", "index.html", "fp-3") {
+		t.Fatal("deleted preview must not be revived")
+	}
+	if got, _ := st.Preview(p2.ID); got.Status != domain.PreviewDeleted {
+		t.Fatalf("deleted status changed: %+v", got)
+	}
+	p2.Status = domain.PreviewExpired
+	if err := st.PutPreview(p2); err != nil {
+		t.Fatal(err)
+	}
+	if svc.ArchiveStaticPreview(run, "prototype", "index.html", "fp-4") {
+		t.Fatal("expired preview must not be revived")
+	}
+	if got, _ := st.Preview(p2.ID); got.Status != domain.PreviewExpired {
+		t.Fatalf("expired status changed: %+v", got)
+	}
+}
+
+func TestArchiveStaticPreviewFailurePreservesPreviousReadyBundle(t *testing.T) {
+	svc, st := cvSPreviewService(t)
+	workspace := t.TempDir()
+	svc.SetHost(&cvSPreviewHost{workspace: workspace})
+	protoDir := filepath.Join(workspace, "prototype")
+	if err := os.MkdirAll(protoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	indexPath := filepath.Join(protoDir, "index.html")
+	if err := os.WriteFile(indexPath, []byte("<html><body>v1</body></html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run := domain.Run{ID: "run-static-restore", Status: "running"}
+	if err := st.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	waitPreview := func(cond func(domain.RunPreview) bool, desc string) domain.RunPreview {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if p, ok := st.PreviewByRun(run.ID); ok && cond(p) {
+				return p
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		p, ok := st.PreviewByRun(run.ID)
+		t.Fatalf("preview did not satisfy %s: ok=%v %+v", desc, ok, p)
+		return domain.RunPreview{}
+	}
+
+	if !svc.ArchiveStaticPreview(run, "prototype", "index.html", "fp-1") {
+		t.Fatal("expected first ArchiveStaticPreview to start archiving")
+	}
+	p1 := waitPreview(func(p domain.RunPreview) bool {
+		return p.Status == domain.PreviewReady && p.StorageKey != ""
+	}, "first ready")
+
+	if err := os.Remove(indexPath); err != nil {
+		t.Fatal(err)
+	}
+	if !svc.ArchiveStaticPreview(run, "prototype", "index.html", "fp-2") {
+		t.Fatal("expected failed replacement archive to start")
+	}
+	restored := waitPreview(func(p domain.RunPreview) bool {
+		return p.Status == domain.PreviewReady && p.StorageKey == p1.StorageKey && svc.staticFingerprint(run.ID) == ""
+	}, "previous ready restored after failure")
+	if restored.ContentSHA256 != p1.ContentSHA256 {
+		t.Fatalf("restored content hash = %q, want %q", restored.ContentSHA256, p1.ContentSHA256)
+	}
+	if _, _, blobOK := st.PreviewBlob(p1.ContentSHA256); !blobOK {
+		t.Fatal("previous ready blob was removed by failed replacement")
+	}
+
+	if err := os.WriteFile(indexPath, []byte("<html><body>v2</body></html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !svc.ArchiveStaticPreview(run, "prototype", "index.html", "fp-1") {
+		t.Fatal("fingerprint was not cleared on failure; re-archive did not start")
+	}
+	p2 := waitPreview(func(p domain.RunPreview) bool {
+		return p.Status == domain.PreviewReady && p.ContentSHA256 != "" && p.ContentSHA256 != p1.ContentSHA256
+	}, "replacement ready")
+	if _, _, oldBlobOK := st.PreviewBlob(p1.ContentSHA256); oldBlobOK {
+		t.Fatal("previous ready blob should be removed after replacement succeeds")
+	}
+	if err := svc.DeletePreview(p2); err != nil {
+		t.Fatal(err)
+	}
+	if got := svc.staticFingerprint(run.ID); got != "" {
+		t.Fatalf("staticFingerprint after delete = %q, want empty", got)
+	}
+}
+
+func TestPreviewReplacementServesPreviousSnapshot(t *testing.T) {
+	svc, st := cvSPreviewService(t)
+	now := time.Now().UTC()
+	svc.now = func() time.Time { return now }
+	limits := Limits{MaxFiles: 20, MaxCompressed: 1 << 20, MaxExpanded: 1 << 20}
+	blob := archiveOf(t, limits, map[string]string{"index.html": "old"})
+	if err := NewDBStore(st).Put(context.Background(), "", bytes.NewReader(blob), int64(len(blob)), ""); err != nil {
+		t.Fatal(err)
+	}
+	result, err := InspectTarZst(bytes.NewReader(blob), "index.html", limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := domain.Run{ID: "replace-serving"}
+	if err := st.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	ready := domain.RunPreview{
+		ID: domain.PreviewID(run.ID), RunID: run.ID, ProjectID: "proj-1", Status: domain.PreviewReady,
+		StorageKey: result.StorageKey, ContentSHA256: result.SHA256, EntryFile: "index.html",
+		BackendURL: "https://api.example.test", ExpiresAt: now.Add(time.Hour),
+	}
+	if err := st.PutPreview(ready); err != nil {
+		t.Fatal(err)
+	}
+	finalized := domain.Run{
+		ID: run.ID,
+		ExecutionContext: domain.TelemetryContext{
+			ExecutionMode: domain.ExecutionModeRunner, ExecutionRunnerID: "runner-1",
+		},
+		WorkflowSnapshot: domain.WorkflowDefinition{Preview: &domain.PreviewContract{
+			Enabled: true, Kind: "static", SourcePath: "dist", IndexFile: "index.html",
+		}},
+	}
+	if err := st.PutRun(finalized); err != nil {
+		t.Fatal(err)
+	}
+	if !svc.ArchiveBuiltPreview(finalized) {
+		t.Fatal("replacement was not queued")
+	}
+	live, ok := st.Preview(ready.ID)
+	if !ok || !live.ActiveHold() || live.ReplacedStorageKey == "" || live.ReplacedPreviewJSON == "" {
+		t.Fatalf("live preview = %#v", live)
+	}
+	session, _, err := svc.CreateSession(live, nil, "")
+	if err != nil {
+		t.Fatalf("session during replacement: %v", err)
+	}
+	if session.BackendURL != "https://api.example.test" {
+		t.Fatalf("session backend = %q", session.BackendURL)
+	}
+	_, served, ok := svc.LookupSession(strings.Repeat("a", 32))
+	if ok {
+		t.Fatalf("unexpected lookup for arbitrary token: %#v", served)
+	}
+	stored, ok := st.PreviewSession(session.ID)
+	if !ok {
+		t.Fatal("session missing")
+	}
+	tokenHash := stored.TokenHash
+	_ = tokenHash
+	// LookupSession takes the plaintext token; recover it from the URL is not
+	// possible here, so verify effectivePreview directly plus download.
+	effective, ok := effectivePreview(live, now)
+	if !ok || effective.StorageKey != result.StorageKey {
+		t.Fatalf("effective preview = %#v ok=%v", effective, ok)
+	}
+	download, err := svc.OpenDownload(context.Background(), live)
+	if err != nil {
+		t.Fatalf("download during replacement: %v", err)
+	}
+	if err := download.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Expired replaced snapshot must be reported as expired, not merely not ready.
+	live.ReplacedPreviewJSON = strings.Replace(live.ReplacedPreviewJSON, "2099-", "2000-", 1)
+	expiredReady := ready
+	expiredReady.ExpiresAt = now.Add(-time.Minute)
+	raw, _ := json.Marshal(expiredReady)
+	live.ReplacedPreviewJSON = string(raw)
+	if _, err := svc.OpenDownload(context.Background(), live); !errors.Is(err, ErrPreviewExpired) {
+		t.Fatalf("expired replaced download = %v", err)
+	}
+	// Explicit empty backend must clear the persisted backend instead of
+	// inheriting BackendURL.
+	clearLive := ready
+	clearLive.Status = domain.PreviewReady
+	session, _, err = svc.CreateSessionWithBackend(clearLive, nil, "", true)
+	if err != nil {
+		t.Fatalf("clear backend session: %v", err)
+	}
+	if session.BackendURL != "" {
+		t.Fatalf("explicit empty backend inherited %q", session.BackendURL)
 	}
 }

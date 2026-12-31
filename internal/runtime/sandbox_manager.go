@@ -10,12 +10,14 @@ import (
 	goruntime "runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 type Manager struct {
 	root       string
 	slots      chan struct{}
 	imageCache dockerImageCache
+	providers  atomic.Pointer[SandboxProviderRegistry]
 }
 
 func NewManager(root string) *Manager { return NewManagerWithLimit(root, 8) }
@@ -32,6 +34,24 @@ func NewManagerWithLimit(root string, concurrency int) *Manager {
 // database catalogs, so they need independent cache tags.
 func (m *Manager) ConfigureDockerImageCache(database string) {
 	m.imageCache = newDockerImageCache(m.root, database)
+}
+
+// SetProviderRegistry overrides the sandbox provider registry used by this
+// Manager. Passing nil restores the process-wide default registry.
+func (m *Manager) SetProviderRegistry(reg *SandboxProviderRegistry) {
+	if m == nil {
+		return
+	}
+	m.providers.Store(reg)
+}
+
+func (m *Manager) providerRegistry() *SandboxProviderRegistry {
+	if m != nil {
+		if reg := m.providers.Load(); reg != nil {
+			return reg
+		}
+	}
+	return defaultSandboxProviders
 }
 
 func (m *Manager) Root() string {
@@ -84,7 +104,9 @@ func (m *Manager) open(ctx context.Context, id, dir string, profile domain.Sandb
 	if err != nil {
 		return nil, fmt.Errorf("sandbox lock: %w", err)
 	}
+	var depCacheLock *os.File
 	fail := func(err error) (Sandbox, error) {
+		_ = unlockFile(depCacheLock)
 		_ = unlockFile(lock)
 		return nil, err
 	}
@@ -101,16 +123,35 @@ func (m *Manager) open(ctx context.Context, id, dir string, profile domain.Sandb
 		return fail(err)
 	}
 	if !ephemeral && profile.DependencyCache && profile.SupportsDependencyCache() {
-		requirements.dependencyCacheRoot = m.dependencyCacheRoot(dir)
+		cacheKey := dir
+		if sharedDependencyCacheEnabled() {
+			if key := SharedDependencyCacheKey(requirements.DependencyCacheScope); key != "" {
+				cacheKey = key
+			}
+		}
+		depCacheLock, err = m.acquireDepCacheLock(ctx, cacheKey, true)
+		if err != nil {
+			return fail(fmt.Errorf("dependency cache lock: %w", err))
+		}
+		requirements.dependencyCacheRoot = m.dependencyCacheRoot(cacheKey)
+		_ = touchDependencyCacheRoot(requirements.dependencyCacheRoot)
 	}
-	sandbox, err := createDriverSandbox(ctx, "sandbox", id, workspace, profile, requirements, resources.Dockerfile)
+	sandbox, err := m.providerRegistry().Create(ctx, SandboxCreateRequest{
+		Kind:         "sandbox",
+		ID:           id,
+		Workspace:    workspace,
+		Profile:      profile,
+		Requirements: requirements,
+		Dockerfile:   resources.Dockerfile,
+		Manager:      m,
+	})
 	if err != nil {
 		return fail(err)
 	}
 	if docker, ok := sandbox.(*dockerSandbox); ok {
 		docker.imageCache = m.imageCache
 	}
-	return &managedSandbox{Sandbox: sandbox, slots: m.slots, lock: lock, ephemeral: ephemeral, workspace: workspace, credentials: credentials}, nil
+	return &managedSandbox{Sandbox: sandbox, slots: m.slots, lock: lock, depCacheLock: depCacheLock, ephemeral: ephemeral, workspace: workspace, credentials: credentials}, nil
 }
 
 // DestroyRun deletes the host workspace for a finished LOOP run: the persistent
@@ -241,10 +282,40 @@ func (m *Manager) ReclaimDockerSandboxes(ctx context.Context, liveRunIDs []strin
 		if m.workspaceInUse(workspace) {
 			continue
 		}
-		removeDockerSandbox(ctx, container, tempDockerImageName(workspace))
+		containerID := dockerContainerID(container)
+		if containerID != "" && containerID != workspace && m.workspaceInUse(containerID) {
+			continue
+		}
+		imageID := containerID
+		if imageID == "" {
+			imageID = workspace
+		}
+		removeDockerSandbox(ctx, container, tempDockerImageName(imageID))
 		removed++
 	}
 	return removed, nil
+}
+
+// DockerAvailable reports whether a Docker daemon is reachable.
+func DockerAvailable() bool { return dockerAvailable() }
+
+// PrebuildDockerImage builds and caches an isolated Dockerfile in the
+// background without creating a sandbox container.
+func (m *Manager) PrebuildDockerImage(ctx context.Context, dockerfile domain.DockerfileDefinition) error {
+	if m == nil || strings.TrimSpace(dockerfile.Content) == "" || !dockerAvailable() || m.DockerImageCached(ctx, dockerfile) {
+		return nil
+	}
+	tmpDir, err := os.MkdirTemp("", "loopforge-prebuild-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir)
+	_, release, err := m.imageCache.acquire(ctx, tmpDir, dockerfile)
+	if err != nil {
+		return err
+	}
+	release()
+	return nil
 }
 
 // DockerImageCached reports whether the manager can start from a local tag.
@@ -267,8 +338,17 @@ func (m *Manager) ReclaimCachedDockerImages(ctx context.Context, dockerfiles []d
 	return m.imageCache.reclaim(ctx, keep)
 }
 
+func dockerContainerID(container string) string {
+	name := strings.TrimPrefix(container, "/")
+	if !strings.HasPrefix(name, dockerSandboxPrefix) {
+		return ""
+	}
+	return strings.TrimPrefix(name, dockerSandboxPrefix)
+}
+
 // staleSandboxContainers narrows container -> workspace pairs to those whose
-// workspace no longer belongs to a run that is allowed to keep one.
+// workspace and container run ID no longer belong to a run that is allowed to
+// keep one.
 func staleSandboxContainers(found map[string]string, liveRunIDs []string) map[string]string {
 	keep := make(map[string]struct{}, len(liveRunIDs)*2)
 	for _, runID := range liveRunIDs {
@@ -279,9 +359,15 @@ func staleSandboxContainers(found map[string]string, liveRunIDs []string) map[st
 	}
 	stale := map[string]string{}
 	for container, workspace := range found {
-		if _, live := keep[workspace]; !live {
-			stale[container] = workspace
+		if _, live := keep[workspace]; live {
+			continue
 		}
+		if containerID := dockerContainerID(container); containerID != "" {
+			if _, live := keep[containerID]; live {
+				continue
+			}
+		}
+		stale[container] = workspace
 	}
 	return stale
 }
@@ -364,6 +450,7 @@ type managedSandbox struct {
 	once          sync.Once
 	slots         chan struct{}
 	lock          *os.File
+	depCacheLock  *os.File
 	ephemeral     bool
 	workspace     string
 	credentials   RunCredentials
@@ -438,6 +525,7 @@ func (s *managedSandbox) Close(ctx context.Context) error {
 		if s.ephemeral && s.workspace != "" {
 			_ = RemoveWorkspaceTree(s.workspace)
 		}
+		_ = unlockFile(s.depCacheLock)
 		_ = unlockFile(s.lock)
 	})
 	return err
@@ -447,6 +535,7 @@ func (s *managedSandbox) Close(ctx context.Context) error {
 // run so the next worker can reuse the same bind-mounted container.
 func (s *managedSandbox) Detach() error {
 	s.once.Do(func() {
+		_ = unlockFile(s.depCacheLock)
 		_ = unlockFile(s.lock)
 	})
 	return nil
@@ -464,6 +553,22 @@ func (s *managedSandbox) BindWorkspace(ctx context.Context) error {
 		return bind.BindWorkspace(ctx)
 	}
 	return s.Recreate(ctx)
+}
+
+// WarmStart starts a lazy sandbox container without running user commands.
+func (s *managedSandbox) WarmStart(ctx context.Context) error {
+	if warm, ok := s.Sandbox.(interface{ WarmStart(context.Context) error }); ok {
+		return warm.WarmStart(ctx)
+	}
+	return nil
+}
+
+// PrewarmSandbox starts a sandbox in the background when the driver supports it.
+func PrewarmSandbox(ctx context.Context, sb Sandbox) error {
+	if warm, ok := sb.(interface{ WarmStart(context.Context) error }); ok {
+		return warm.WarmStart(ctx)
+	}
+	return nil
 }
 
 // SetCredentials replaces the token snapshot used by later Exec calls.
@@ -525,16 +630,12 @@ func (s *managedSandbox) Exec(ctx context.Context, command CommandSpec, sink Eve
 // createDriverSandbox builds the sandbox for profile.Driver. kind only names
 // the caller in the unsupported-driver error.
 func createDriverSandbox(ctx context.Context, kind, id, workspace string, profile domain.SandboxProfile, requirements SandboxRequirements, dockerfile domain.DockerfileDefinition) (Sandbox, error) {
-	switch strings.TrimSpace(profile.Driver) {
-	case "", "local":
-		return &localSandbox{id: id, workspace: workspace, environment: profile.Environment}, nil
-	case "seatbelt":
-		return createSeatbelt(id, workspace, profile, requirements)
-	case "bwrap":
-		return createBwrap(id, workspace, profile, requirements)
-	case "docker":
-		return createDocker(ctx, id, workspace, profile, requirements, dockerfile)
-	default:
-		return nil, fmt.Errorf("unsupported %s driver %q", kind, profile.Driver)
-	}
+	return defaultSandboxProviders.Create(ctx, SandboxCreateRequest{
+		Kind:         kind,
+		ID:           id,
+		Workspace:    workspace,
+		Profile:      profile,
+		Requirements: requirements,
+		Dockerfile:   dockerfile,
+	})
 }

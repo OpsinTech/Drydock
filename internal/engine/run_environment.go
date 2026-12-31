@@ -27,6 +27,12 @@ type runEnvironment struct {
 	preparing            atomic.Bool
 	activeExecutions     atomic.Int64
 
+	prewarmMu     sync.Mutex
+	prewarmCancel context.CancelFunc
+	prewarmClosed bool
+	prewarmGen    uint64
+	prewarmWG     sync.WaitGroup
+
 	outputsMu sync.Mutex
 	// reported holds, per node, what the execution machine reports when it
 	// supports RunnerTask.Outputs; absent nodes use the sandbox workspace.
@@ -101,7 +107,81 @@ func (r *runEnvironment) BindWorkspace(ctx context.Context) error {
 	}
 	return r.Recreate(ctx)
 }
-func (r *runEnvironment) Close(ctx context.Context) error { return r.sandbox.Close(ctx) }
+func (r *runEnvironment) Close(ctx context.Context) error {
+	r.waitPrewarm()
+	return r.sandbox.Close(ctx)
+}
+
+func (r *runEnvironment) beginPrewarm(parent context.Context) (context.Context, context.CancelFunc) {
+	if r == nil {
+		return nil, nil
+	}
+	r.prewarmMu.Lock()
+	defer r.prewarmMu.Unlock()
+	if r.prewarmClosed {
+		return nil, nil
+	}
+	if r.prewarmCancel != nil {
+		r.prewarmCancel()
+	}
+	r.prewarmGen++
+	gen := r.prewarmGen
+	ctx, cancel := context.WithCancel(parent)
+	r.prewarmCancel = cancel
+	r.prewarmWG.Add(1)
+	var once sync.Once
+	return ctx, func() {
+		once.Do(func() {
+			cancel()
+			r.prewarmMu.Lock()
+			if r.prewarmGen == gen {
+				r.prewarmCancel = nil
+			}
+			r.prewarmMu.Unlock()
+			r.prewarmWG.Done()
+		})
+	}
+}
+
+func (r *runEnvironment) waitPrewarm() {
+	if r == nil {
+		return
+	}
+	r.cancelPrewarm()
+	r.prewarmWG.Wait()
+}
+
+func (r *runEnvironment) cancelPrewarm() {
+	if r == nil {
+		return
+	}
+	r.stopPrewarm(true)
+}
+
+// interruptPrewarm cancels an in-flight prewarm without preventing later
+// prewarms. Real execution calls this before waiting on nodeMu so a browser
+// prewarm holding that lock does not block the node for up to two minutes.
+func (r *runEnvironment) interruptPrewarm() {
+	if r == nil {
+		return
+	}
+	r.stopPrewarm(false)
+}
+
+func (r *runEnvironment) stopPrewarm(closePrewarm bool) {
+	r.prewarmMu.Lock()
+	if closePrewarm {
+		r.prewarmClosed = true
+	} else {
+		r.prewarmGen++
+	}
+	cancel := r.prewarmCancel
+	r.prewarmCancel = nil
+	r.prewarmMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
 
 func (r *runEnvironment) Detach() error {
 	if detach, ok := r.sandbox.(interface{ Detach() error }); ok {
@@ -192,6 +272,9 @@ func (e *Engine) acquireRunEnvironment(ctx context.Context, run domain.Run, prof
 		profile, resources = spec.Profile, sandboxResourcesFromSnapshot(spec)
 	}
 	ctx = runtime.WithPrivilegedSandboxSetting(ctx, e.repo.PlatformRunnerPrivilegedSandbox)
+	if strings.TrimSpace(requirements.DependencyCacheScope) == "" {
+		requirements.DependencyCacheScope = strings.TrimSpace(current.ExecutionContext.ProjectID)
+	}
 	sandbox, err := e.sandboxes.AcquireRunIn(ctx, run.ID, workspaceRunID(current), profile, requirements, credentials, resources)
 	if err != nil {
 		return nil, false, err
@@ -248,7 +331,7 @@ func (e *Engine) resolveRunCredentials(run domain.Run) runtime.RunCredentials {
 	}
 	if user, ok := e.repo.User(userID); ok {
 		credentials.Codex = runtime.ProviderCredential{APIKey: user.CodexAPIKey, BaseURL: user.CodexBaseURL, Models: user.CodexModels}
-		credentials.ClaudeCode = runtime.ProviderCredential{APIKey: user.ClaudeCodeAPIKey, BaseURL: user.ClaudeCodeBaseURL}
+		credentials.ClaudeCode = runtime.ProviderCredential{APIKey: user.ClaudeCodeAPIKey, BaseURL: user.ClaudeCodeBaseURL, Models: user.ClaudeCodeModels}
 		credentials.AgentCLI = runtime.AgentCLIUserCredentials(user)
 	}
 	// Replay only receives the model credentials required to produce output.
@@ -325,12 +408,12 @@ func (e *Engine) rebindWorkspaceHere(run domain.Run, lost bool) error {
 	if err := e.repo.RebindRunWorkspace(run.ID, e.instanceID, run.Generation, e.workspaceHost, e.sandboxes.Root()); err != nil {
 		return err
 	}
-	message := fmt.Sprintf("工作区原绑定 %s:%s 已离线，改由 %s 重新拉取代码", run.WorkspaceHost, run.WorkspaceRoot, e.workspaceHost)
+	message := fmt.Sprintf("工作区原绑定 %s:%s 已离线，改由 %s 重新拉取代码", run.EffectiveRuntimeNodeID(), run.WorkspaceRoot, e.workspaceHost)
 	if lost {
 		message += "；之前节点的代码改动未推送到远端，已随原机器丢失"
 	}
 	e.updateRun(run.ID, func(r *domain.Run) {
-		r.WorkspaceHost, r.WorkspaceRoot = e.workspaceHost, e.sandboxes.Root()
+		r.WorkspaceHost, r.RuntimeNodeID, r.WorkspaceRoot = e.workspaceHost, e.workspaceHost, e.sandboxes.Root()
 		e.event(r, "", "workspace.rebound", message)
 	})
 	return nil
@@ -354,6 +437,7 @@ func (e *Engine) closeRunEnvironment(runID string, removeWorkspace func(string) 
 
 	var closeErr error
 	if env != nil {
+		env.waitPrewarm()
 		closeErr = env.Close(context.Background())
 	}
 	if removeWorkspace != nil {
@@ -373,6 +457,7 @@ func (e *Engine) detachRunEnvironment(runID string) {
 	delete(e.runEnvs, runID)
 	e.runEnvMu.Unlock()
 	if env != nil {
+		env.waitPrewarm()
 		_ = env.Detach()
 	}
 }
@@ -387,6 +472,15 @@ func (e *Engine) detachAllRunEnvironments() {
 	for _, id := range ids {
 		e.detachRunEnvironment(id)
 	}
+}
+
+// DetachRunEnvironments detaches and waits for any remaining run environments
+// on process shutdown before the store closes.
+func (e *Engine) DetachRunEnvironments() {
+	if e == nil {
+		return
+	}
+	e.detachAllRunEnvironments()
 }
 
 // LocalRunWorkspace resolves a control-plane workspace only when this process

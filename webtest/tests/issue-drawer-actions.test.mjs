@@ -229,3 +229,60 @@ test('another clarification round waits for the responsible account catalog and 
   await settle(6);
   assert.equal(posted()?.body.model, 'codex:fixture-model');
 });
+
+test('static HTML prototype preview hydrates inline card, approval preview, and Markdown modal tab', async (t) => {
+  const app = await loadApp();
+  t.after(app.close);
+  app.router.post('/api/runs/run-proto/preview/session', { url: 'http://preview.example/preview/tok-proto/' });
+  app.router.get('/api/runs/run-proto/artifacts/art-md', '# 实现说明\n\n原型在 prototype/');
+  const run = {
+    id: 'run-proto', status: 'waiting', workflowId: 'flow-1',
+    workflowSnapshot: {
+      id: 'flow-1', name: 'Design',
+      nodes: [{ id: 'impl', name: '实现', type: 'agent' }, { id: 'approve', name: '确认', type: 'approval' }],
+      edges: [{ source: 'impl', target: 'approve' }],
+    },
+    nodes: { impl: { status: 'succeeded', attempt: 1 }, approve: { status: 'waiting_approval', attempt: 1 } },
+    artifacts: [{
+      id: 'art-md', nodeId: 'impl', name: 'implementation.md', path: 'implementation.md',
+      mediaType: 'text/markdown', attempt: 1, size: 512, sha256: 'abc1234567890def',
+    }],
+    preview: { status: 'ready', sourcePath: 'prototype', entryFile: 'index.html', fileCount: 5, updatedAt: '2026-01-01T00:00:00Z' },
+  };
+  app.evaluate(`(() => {
+    const run = ${JSON.stringify(run)};
+    state.data.runs = [run];
+    state.runPreviewSessionCache = {};
+    state.issueDetailData = { issue: state.data.issues[0], comments: [], run, task: null, requirement: null, attachments: [] };
+    state.issueDetailTab = 'artifacts';
+    state.drawerOpen = true;
+    renderIssueDetailTab();
+  })()`);
+  await settle(6);
+  const inline = structuredClone(app.evaluate(`(() => {
+    const section = document.querySelector('.issue-proto-section');
+    const frame = document.querySelector('[data-run-static-preview-frame="run-proto"]');
+    return {
+      hasSection: Boolean(section),
+      frameSrc: frame?.getAttribute('src') || frame?.src || '',
+      approval: approvalArtifactLinksHTML(${JSON.stringify(run)}, ${JSON.stringify(run.workflowSnapshot.nodes[1])}),
+    };
+  })()`));
+  assert.equal(inline.hasSection, true);
+  assert.match(inline.frameSrc, /\/preview\/tok-proto\/$/);
+  assert.ok(app.router.calls.some(c => c.method === 'POST' && c.path === '/api/runs/run-proto/preview/session'));
+  assert.match(inline.approval, /approval-proto-details/);
+  assert.match(inline.approval, /data-approval-preview-run="run-proto"/);
+
+  await app.evaluate(`previewArtifact(state.issueDetailData.run, 'art-md')`);
+  await settle(4);
+  const hasProtoMode = await app.evaluate(`Boolean(document.querySelector('#artifactPreview [data-mode="prototype"]'))`);
+  assert.equal(hasProtoMode, true);
+  app.evaluate(`document.querySelector('#artifactPreview [data-mode="prototype"]')?.click()`);
+  await settle(4);
+  const modalSrc = await app.evaluate(`(() => {
+    const frame = document.querySelector('#artifactPreview [data-artifact-proto-frame]');
+    return frame?.getAttribute('src') || frame?.src || '';
+  })()`);
+  assert.match(modalSrc, /\/preview\/tok-proto\/$/);
+});

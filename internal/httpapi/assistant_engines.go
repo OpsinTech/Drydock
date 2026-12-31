@@ -633,12 +633,12 @@ func discoverAssistantEngineModels(ctx context.Context, engine string, anthropic
 			return nil, domain.ErrInvalidClaudeCodeBearerCredential
 		}
 	}
-	return discoverAssistantEngineModelsWithClient(ctx, http.DefaultClient, anthropic, authMode, apiKey, baseURL)
+	return discoverAssistantEngineModelsWithClient(ctx, approvalHTTPClientFactory(10*time.Second), anthropic, authMode, apiKey, baseURL)
 }
 
 func discoverAssistantEngineModelsWithClient(ctx context.Context, client *http.Client, anthropic bool, authMode, apiKey, baseURL string) ([]assistantDiscoveredModel, error) {
 	if client == nil {
-		client = http.DefaultClient
+		client = approvalHTTPClientFactory(10 * time.Second)
 	}
 	endpoint := strings.TrimRight(baseURL, "/")
 	if anthropic {

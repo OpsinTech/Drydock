@@ -5,8 +5,10 @@ import (
 	"log"
 	"mime"
 	"net/http"
+	"strings"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/engine"
 	"agentflow/internal/preview"
 	"agentflow/web/previewui"
 
@@ -60,6 +62,41 @@ func (h *previewsHandlers) runPreview(c *gin.Context) {
 	c.JSON(http.StatusOK, publicPreview(p))
 }
 
+// detectRunPreview publishes a hand-written static HTML prototype for a run
+// that declares no preview build contract. It is idempotent: an unchanged
+// prototype is deduplicated by fingerprint inside the preview service.
+func (h *previewsHandlers) detectRunPreview(c *gin.Context) {
+	svc := h.engine.Preview()
+	if svc == nil || !svc.Enabled() {
+		c.JSON(http.StatusNotFound, gin.H{"error": "preview is not enabled"})
+		return
+	}
+	runID := c.Param("id")
+	if _, ok := h.repo.Run(runID); !ok {
+		c.JSON(http.StatusNotFound, gin.H{"error": "run not found"})
+		return
+	}
+	detected, err := h.engine.DetectAndArchiveStaticPreview(runID)
+	if err != nil {
+		if errors.Is(err, engine.ErrStaticPreviewWorkspaceUnavailable) {
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+			return
+		}
+		respond(c, err)
+		return
+	}
+	if !detected {
+		c.JSON(http.StatusOK, gin.H{"detected": false})
+		return
+	}
+	p, ok := h.repo.PreviewByRun(runID)
+	if !ok {
+		c.JSON(http.StatusOK, gin.H{"detected": false})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"detected": true, "preview": publicPreview(p)})
+}
+
 func (h *previewsHandlers) downloadRunPreview(c *gin.Context) {
 	svc := h.engine.Preview()
 	if svc == nil {
@@ -107,7 +144,8 @@ func (h *previewsHandlers) runPreviewSession(c *gin.Context) {
 		return
 	}
 	runID := c.Param("id")
-	if _, ok := h.repo.Run(runID); !ok {
+	run, hasRun := h.repo.Run(runID)
+	if !hasRun {
 		c.JSON(http.StatusNotFound, map[string]string{"error": "run not found"})
 		return
 	}
@@ -123,12 +161,32 @@ func (h *previewsHandlers) runPreviewSession(c *gin.Context) {
 		return
 	}
 	backendURL := ""
-	if body.BackendURL != nil {
+	explicitBackend := body.BackendURL != nil
+	if explicitBackend {
 		backendURL = *body.BackendURL
 	} else {
 		backendURL = p.BackendURL
 	}
-	session, url, err := svc.CreateSession(p, c.Request, backendURL)
+	if explicitBackend {
+		// Only project writers may override the preview backend URL; a viewer
+		// may still request a session with the persisted default backend.
+		if !h.requireProjectWriterForPreview(c, p) {
+			return
+		}
+	}
+	// /api/runs/:id/preview/session is intentionally not in guardedRunWrites
+	// because viewers may open a default-backend session. Project-less
+	// non-personal runs still need the responsible-user check runWriteGuard
+	// would apply.
+	if strings.TrimSpace(p.ProjectID) == "" && authRequired() && !h.isPlatformAdmin(c.Request) && !run.IsPersonalWorkspace() {
+		if !h.previewRunProjectPresent(run, p) {
+			if user, ok := h.requestUser(c.Request, true); !ok || run.ExecutionContext.ResponsibleUserID != user.ID {
+				c.JSON(http.StatusForbidden, map[string]string{"error": "只有项目成员、项目 Owner 或平台管理员可以操作该项目的内容"})
+				return
+			}
+		}
+	}
+	session, url, err := svc.CreateSessionWithBackend(p, c.Request, backendURL, explicitBackend)
 	if err != nil {
 		status := http.StatusConflict
 		if errors.Is(err, domain.ErrInvalidPreviewBackendURL) {
@@ -222,6 +280,58 @@ func (h *previewsHandlers) deletePreviewSession(c *gin.Context) {
 		return
 	}
 	respond(c, nil)
+}
+
+// previewRunProjectPresent reports whether a run/preview pair carries any
+// project association through the preview record, the run execution context,
+// the linked issue, or the frozen workflow.
+func (h *previewsHandlers) previewRunProjectPresent(run domain.Run, p domain.RunPreview) bool {
+	if strings.TrimSpace(p.ProjectID) != "" {
+		return true
+	}
+	issueProject := ""
+	if issue, ok := h.repo.Issue(run.ExecutionContext.IssueID); ok {
+		issueProject = issue.ProjectID
+	}
+	if domain.RunProjectID(run, issueProject) != "" {
+		return true
+	}
+	if projectID, _ := h.repo.RunWorkflowProjectID(p.RunID); strings.TrimSpace(projectID) != "" {
+		return true
+	}
+	return false
+}
+
+// requireProjectWriterForPreview enforces project write access using either the
+// preview's stored ProjectID or the run's resolved project. Mirrors runWriteGuard
+// for endpoints where only explicit customizations are restricted.
+func (h *previewsHandlers) requireProjectWriterForPreview(c *gin.Context, p domain.RunPreview) bool {
+	projectID := strings.TrimSpace(p.ProjectID)
+	var run domain.Run
+	hasRun := false
+	if p.RunID != "" {
+		if loaded, err := h.repo.RunHeader(p.RunID); err == nil && loaded.ID != "" {
+			run = loaded
+			hasRun = true
+			if projectID == "" {
+				issueProject := ""
+				if issue, found := h.repo.Issue(run.ExecutionContext.IssueID); found {
+					issueProject = issue.ProjectID
+				}
+				projectID = domain.RunProjectID(run, issueProject)
+			}
+		}
+	}
+	if projectID == "" && p.RunID != "" {
+		projectID, _ = h.repo.RunWorkflowProjectID(p.RunID)
+	}
+	if projectID == "" && hasRun && authRequired() && !h.isPlatformAdmin(c.Request) && !run.IsPersonalWorkspace() {
+		if user, ok := h.requestUser(c.Request, true); !ok || run.ExecutionContext.ResponsibleUserID != user.ID {
+			c.JSON(http.StatusForbidden, gin.H{"error": "只有项目成员、项目 Owner 或平台管理员可以操作该项目的内容"})
+			return false
+		}
+	}
+	return h.requireProjectWriter(c, projectID)
 }
 
 func (h *previewsHandlers) deletePreview(c *gin.Context) {

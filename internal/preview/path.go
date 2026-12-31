@@ -91,6 +91,17 @@ func SanitizeRelPath(raw string) (string, error) {
 	return clean, nil
 }
 
+// SanitizeSourcePath validates a preview source directory. It accepts "." —
+// the run workspace root — for a hand-written prototype written at the top
+// level, and otherwise keeps SanitizeRelPath's strict rules.
+func SanitizeSourcePath(raw string) (string, error) {
+	value := strings.TrimSpace(raw)
+	if value == "." {
+		return ".", nil
+	}
+	return SanitizeRelPath(value)
+}
+
 func SanitizeArchiveMember(name string) (string, error) {
 	name = strings.TrimSpace(strings.ReplaceAll(name, `\`, "/"))
 	name = strings.TrimPrefix(name, "./")

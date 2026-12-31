@@ -806,9 +806,15 @@ type RunnerInvocation struct {
 	CodexContextWindow           int64    `json:"codexContextWindow,omitempty"`
 	ClaudeCodeAPIKey             string   `json:"claudeCodeApiKey,omitempty"`
 	ClaudeCodeBaseURL            string   `json:"claudeCodeBaseUrl,omitempty"`
-	AgentCLIAPIKey               string   `json:"agentCliApiKey,omitempty"`
-	AgentCLIBaseURL              string   `json:"agentCliBaseUrl,omitempty"`
-	AgentCLIProtocol             string   `json:"agentCliProtocol,omitempty"`
+	// ClaudeCodeMaxOutputTokens is the per-response cap resolved from the
+	// responsible user's Claude Code model catalog.
+	ClaudeCodeMaxOutputTokens int64 `json:"claudeCodeMaxOutputTokens,omitempty"`
+	// ClaudeCodeDisableBetas carries the platform's compatibility opt-in to the
+	// executing machine, which cannot read the operator's environment.
+	ClaudeCodeDisableBetas bool   `json:"claudeCodeDisableBetas,omitempty"`
+	AgentCLIAPIKey         string `json:"agentCliApiKey,omitempty"`
+	AgentCLIBaseURL        string `json:"agentCliBaseUrl,omitempty"`
+	AgentCLIProtocol       string `json:"agentCliProtocol,omitempty"`
 	// AgentCLIModels is the responsible user's saved catalog for the agent
 	// CLI; Cursor resolves the model's effort to an ID from it.
 	AgentCLIModels []CLIModel `json:"agentCliModels,omitempty"`
@@ -941,6 +947,11 @@ type RunnerTaskOutputs struct {
 type RunnerWorkspaceFacts struct {
 	Frontend         bool   `json:"frontend"`
 	FrontendEvidence string `json:"frontendEvidence,omitempty"`
+	// StaticPreviewSource is the workspace-relative directory of a hand-written
+	// HTML prototype the node produced, empty when it found none.
+	StaticPreviewSource      string `json:"staticPreviewSource,omitempty"`
+	StaticPreviewIndex       string `json:"staticPreviewIndex,omitempty"`
+	StaticPreviewFingerprint string `json:"staticPreviewFingerprint,omitempty"`
 }
 
 // RunnerWorkBranchHead reports a work branch that a pull/push action moved.

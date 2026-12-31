@@ -2,6 +2,7 @@ package gitwork
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -63,22 +64,48 @@ func CloneFromRepositoryCache(ctx context.Context, root, repositoryID, remote, b
 		return err
 	}
 	return procwatch.WithinTimeout(ctx, watch, func(ctx context.Context) (err error) {
-		unlock, err := lockRepositoryCache(ctx, dir)
+		lock, err := acquireRepositoryCacheLock(ctx, dir, false)
 		if err != nil {
 			return err
 		}
-		defer unlock()
-		if err := refreshLockedCache(ctx, dir, remote, watch); err != nil {
+		defer func() {
+			if lock != nil {
+				lock.unlock()
+			}
+		}()
+		if options.SingleBranch {
+			err = refreshLockedCacheBranch(ctx, dir, remote, branch, watch)
+		} else {
+			err = refreshLockedCache(ctx, dir, remote, watch)
+		}
+		if err != nil {
 			return err
 		}
 		if err := requireEmptyCloneDirectory(workspace); err != nil {
 			return err
+		}
+		if err := lock.downgradeToShared(); err != nil {
+			lock.unlock()
+			lock = nil
+			shared, shareErr := acquireRepositoryCacheLock(ctx, dir, true)
+			if shareErr != nil {
+				return shareErr
+			}
+			lock = shared
 		}
 		defer func() {
 			if err != nil {
 				_ = emptyDirectory(workspace)
 			}
 		}()
+
+		usedTemplate, tmplErr := cloneFromWorkspaceTemplate(ctx, root, dir, repositoryID, remote, branch, workspace, options, watch)
+		if tmplErr != nil {
+			return tmplErr
+		}
+		if usedTemplate {
+			return nil
+		}
 
 		// Use Git's transport so the worktree gets its own objects and only
 		// reaches the refs advertised in the authenticated fetch.
@@ -94,6 +121,112 @@ func CloneFromRepositoryCache(ctx context.Context, root, repositoryID, remote, b
 		}
 		return localGit(ctx, "-C", workspace, "remote", "set-url", "origin", remote)
 	})
+}
+
+// SyncRepositoryCache refreshes the bare cache of one repository under root.
+// It is used by background cache warm-up so later checkouts find fresh refs.
+func SyncRepositoryCache(ctx context.Context, root, repositoryID, remote string, watch procwatch.Options) error {
+	dir := RepositoryCachePath(root, repositoryID)
+	if dir == "" {
+		return fmt.Errorf("仓库 %q 不能用作缓存目录名", repositoryID)
+	}
+	if err := ValidateRemoteURL(remote, true); err != nil {
+		return err
+	}
+	return procwatch.WithinTimeout(ctx, watch, func(ctx context.Context) error {
+		lock, err := acquireRepositoryCacheLock(ctx, dir, false)
+		if err != nil {
+			return err
+		}
+		defer lock.unlock()
+		if err := refreshLockedCache(ctx, dir, remote, watch); err != nil {
+			return err
+		}
+		writeRepositoryCacheSyncedAt(dir)
+		return nil
+	})
+}
+
+// TrySyncRepositoryCache refreshes the bare cache of one repository without
+// waiting when another caller holds the cache lock. It returns (false, nil)
+// when the lock is currently contended.
+func TrySyncRepositoryCache(ctx context.Context, root, repositoryID, remote string, watch procwatch.Options) (bool, error) {
+	dir := RepositoryCachePath(root, repositoryID)
+	if dir == "" {
+		return false, fmt.Errorf("仓库 %q 不能用作缓存目录名", repositoryID)
+	}
+	if err := ValidateRemoteURL(remote, true); err != nil {
+		return false, err
+	}
+	synced := false
+	err := procwatch.WithinTimeout(ctx, watch, func(ctx context.Context) error {
+		tryCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+		lock, err := acquireRepositoryCacheLock(tryCtx, dir, false)
+		if errors.Is(err, context.Canceled) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		defer lock.unlock()
+		if err := refreshLockedCache(ctx, dir, remote, watch); err != nil {
+			return err
+		}
+		writeRepositoryCacheSyncedAt(dir)
+		synced = true
+		return nil
+	})
+	return synced, err
+}
+
+func refreshLockedCacheBranch(ctx context.Context, dir, remote, branch string, watch procwatch.Options) error {
+	if err := validateCacheBranch(ctx, branch); err != nil {
+		return err
+	}
+	configured, err := localGitOutput(ctx, "--git-dir", dir, "config", "--local", "--get", "remote.origin.url")
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err != nil || configured != remote {
+		return replaceLockedCache(ctx, dir, remote, watch)
+	}
+	watch.Label = strings.Replace(watch.Label, "克隆", "更新", 1)
+	refSpec := "+refs/heads/" + branch + ":refs/heads/" + branch
+	if _, err := Watch(ctx, dir, watch, "-C", dir, "fetch", "--progress", "--no-tags", "--force", "--", remote, refSpec); err != nil {
+		if ctx.Err() != nil || procwatch.Stopped(err) {
+			return fmt.Errorf("git fetch: %w", err)
+		}
+		return refreshLockedCache(ctx, dir, remote, watch)
+	}
+	if err := localGit(ctx, "--git-dir", dir, "show-ref", "--verify", "--quiet", "refs/heads/"+branch); err != nil {
+		return refreshLockedCache(ctx, dir, remote, watch)
+	}
+	// Keep HEAD valid when the previous cache pointed to a branch that does
+	// not exist (for example a shallow single-branch cache).
+	if _, err := localGitOutput(ctx, "--git-dir", dir, "rev-parse", "--verify", "--quiet", "HEAD"); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		_ = localGit(ctx, "--git-dir", dir, "symbolic-ref", "HEAD", "refs/heads/"+branch)
+	}
+	writeRepositoryCacheSyncedAt(dir)
+	return nil
+}
+
+func validateCacheBranch(ctx context.Context, branch string) error {
+	if strings.TrimSpace(branch) == "" || strings.HasPrefix(branch, "-") || strings.ContainsAny(branch, " \t\r\n:") {
+		return fmt.Errorf("invalid repository cache branch %q", branch)
+	}
+	cmd := exec.CommandContext(ctx, "git", "check-ref-format", "--branch", branch)
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("invalid repository cache branch %q: %w", branch, err)
+	}
+	return nil
+}
+
+func writeRepositoryCacheSyncedAt(dir string) {
+	_ = os.WriteFile(filepath.Join(dir, ".loopforge-synced-at"), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
 }
 
 func refreshLockedCache(ctx context.Context, dir, remote string, watch procwatch.Options) error {
@@ -194,39 +327,110 @@ func localGitCommand(ctx context.Context, dirOption, dir string, args ...string)
 
 func localGitOutput(ctx context.Context, dirOption, dir string, args ...string) (string, error) {
 	out, err := localGitCommand(ctx, dirOption, dir, args...).CombinedOutput()
-	text := strings.TrimSpace(string(out))
+	text := redactContextGitSecrets(ctx, Redact(strings.TrimSpace(string(out)), TokenFrom(ctx)))
 	if err != nil {
 		return "", fmt.Errorf("git %s: %w (%s)", args[0], err, text)
 	}
 	return text, nil
 }
 
-func lockRepositoryCache(ctx context.Context, dir string) (func(), error) {
-	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
-		return nil, err
+type cacheLock struct {
+	file *os.File
+}
+
+func (l *cacheLock) unlock() {
+	if l == nil || l.file == nil {
+		return
 	}
-	f, err := os.OpenFile(dir+".lock", os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
+	_ = syscall.Flock(int(l.file.Fd()), syscall.LOCK_UN)
+	_ = l.file.Close()
+	l.file = nil
+}
+
+// downgradeToShared converts an exclusive lock into a shared one so other
+// readers can clone from the cache while this process reads it. On some
+// filesystems flock(LOCK_SH) on an exclusively held descriptor can fail;
+// callers fall back to unlock+re-acquire shared.
+func (l *cacheLock) downgradeToShared() error {
+	if l == nil || l.file == nil {
+		return fmt.Errorf("repository cache lock is not held")
 	}
+	if err := syscall.Flock(int(l.file.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		return err
+	}
+	return nil
+}
+
+func acquireRepositoryCacheLock(ctx context.Context, dir string, shared bool) (*cacheLock, error) {
+	lockPath := dir + ".lock"
+	op := syscall.LOCK_EX | syscall.LOCK_NB
+	if shared {
+		op = syscall.LOCK_SH | syscall.LOCK_NB
+	}
+	var f *os.File
+	closeFile := func() {
+		if f != nil {
+			_ = f.Close()
+			f = nil
+		}
+	}
+	defer closeFile()
 	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if f == nil {
+			if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+				return nil, err
+			}
+			var err error
+			f, err = os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+			if err != nil {
+				if os.IsNotExist(err) {
+					if ctx.Err() != nil {
+						return nil, ctx.Err()
+					}
+					continue
+				}
+				return nil, err
+			}
+		}
+		err := syscall.Flock(int(f.Fd()), op)
 		if err == nil {
-			break
+			openedInfo, statErr := f.Stat()
+			pathInfo, pathErr := os.Stat(lockPath)
+			if statErr == nil && pathErr == nil && os.SameFile(openedInfo, pathInfo) {
+				held := f
+				f = nil
+				return &cacheLock{file: held}, nil
+			}
+			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+			closeFile()
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			continue
 		}
 		if err != syscall.EWOULDBLOCK && err != syscall.EAGAIN {
-			_ = f.Close()
 			return nil, err
 		}
 		select {
 		case <-ctx.Done():
-			_ = f.Close()
 			return nil, ctx.Err()
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	return func() {
-		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-		_ = f.Close()
-	}, nil
+}
+
+func lockRepositoryCache(ctx context.Context, dir string) (func(), error) {
+	lock, err := acquireRepositoryCacheLock(ctx, dir, false)
+	if err != nil {
+		return nil, err
+	}
+	return lock.unlock, nil
+}
+
+func lockRepositoryCacheShared(ctx context.Context, dir string) (func(), error) {
+	lock, err := acquireRepositoryCacheLock(ctx, dir, true)
+	if err != nil {
+		return nil, err
+	}
+	return lock.unlock, nil
 }

@@ -163,7 +163,7 @@ func (h *runsHandlers) runs(c *gin.Context) {
 			}
 			visible = append(visible, run)
 		}
-		c.JSON(200, runSummaries(visible, locale.Request(c.Request)))
+		c.JSON(200, attachRunPreviews(h.repo, runSummaries(visible, locale.Request(c.Request))))
 		return
 	}
 	if r.Method == http.MethodPost {
@@ -335,7 +335,7 @@ func (h *runsHandlers) run(c *gin.Context) {
 				c.JSON(404, map[string]string{"error": "run not found"})
 				return
 			}
-			c.JSON(200, publicRun(v, false, locale.Request(c.Request)))
+			c.JSON(200, attachRunPreview(h.repo, publicRun(v, false, locale.Request(c.Request))))
 			return
 		}
 		if err := h.engine.DeleteRun(id); err != nil {
@@ -555,6 +555,37 @@ func artifactExtension(mediaType string) string {
 	default:
 		return ".txt"
 	}
+}
+
+// attachRunPreview adds the run's preview summary for readers. Previews live
+// in their own table, so run payloads stay compact and the UI needs no extra
+// request to render a prototype card.
+func attachRunPreview(store *repo.Store, run domain.Run) domain.Run {
+	if store == nil {
+		return run
+	}
+	if p, ok := store.PreviewByRun(run.ID); ok {
+		run.Preview = domain.PreviewSummary(p)
+	}
+	return run
+}
+
+// attachRunPreviews batch-attaches preview summaries for a run list.
+func attachRunPreviews(store *repo.Store, runs []domain.Run) []domain.Run {
+	if store == nil || len(runs) == 0 {
+		return runs
+	}
+	ids := make([]string, 0, len(runs))
+	for _, run := range runs {
+		ids = append(ids, run.ID)
+	}
+	previews := store.PreviewsByRuns(ids)
+	for i := range runs {
+		if p, ok := previews[runs[i].ID]; ok {
+			runs[i].Preview = domain.PreviewSummary(p)
+		}
+	}
+	return runs
 }
 
 func runSummaries(runs []domain.Run, languages ...locale.Language) []domain.Run {

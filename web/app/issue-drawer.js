@@ -223,6 +223,7 @@ function renderIssueDetailTab(){
       };
     });
     if(host.querySelector('[data-select-proto],[data-expand-issue-att]'))bindIssueOverviewAssets(issue,data,host);
+    if(typeof hydrateRunStaticPreviewFrames==='function')hydrateRunStaticPreviewFrames(host,data.run);
   }
   renderedIssueClarifyKey=clarifyKey;
   host.querySelectorAll('[data-edit-issue]').forEach(b=>b.onclick=()=>{
@@ -286,7 +287,7 @@ function renderIssueDetailTab(){
 }
 function drawerFact(label,value,title){return `<div class="detail-fact"><span>${label}</span><b title="${escapeHTML(title||value||'')}">${value===''||value==null?'—':value}</b></div>`}
 function clarificationOverviewCard(issue){
-  const c=issue.clarification||{},source=issue.source==='gongfeng'?'工蜂':issue.source==='tapd'?'TAPD':'LoopForge';
+  const c=issue.clarification||{},source=issue.source==='gongfeng'?'工蜂':issue.source==='tapd'?'TAPD':'Drydock';
   if(issueClarifying(issue.id)||c.status==='analyzing'){
     return `<div class="clarify-overview"><span>…</span><div><b>${lfT('澄清正在后台分析','Clarification is running in the background')}</b><small>${lfT('关闭网页也不会中断，点查看可回到分析过程','Closing this page will not interrupt it. Click View to follow the progress.')}</small></div><button class="button ghost small" data-start-clarify>${lfT('查看','View')}</button></div>`;
   }
@@ -824,7 +825,7 @@ function clarifyPane(issue,project){
   const chatOnly=issueWithoutSOP(issue);
   const c=recoverClarifyView(issue.clarification||{}),source=issue.source==='gongfeng'?'工蜂 Issue':issue.source==='tapd'?'TAPD 需求':'工作项';
   if(c.status==='ready'&&submittedClarifyDraft?.issueId===issue.id)submittedClarifyDraft=null;
-  const writeBack=c.writeBackStatus==='succeeded'?`已写回 ${source}`:c.writeBackStatus==='failed'?'写回失败':c.writeBackStatus==='skipped'?'仅保存到 LoopForge':'';
+  const writeBack=c.writeBackStatus==='succeeded'?`已写回 ${source}`:c.writeBackStatus==='failed'?'写回失败':c.writeBackStatus==='skipped'?'仅保存到 Drydock':'';
   if(c.status==='ready'&&c.summary){
     const pending=c.writeBackStatus==='pending'&&(issue.source==='tapd'||issue.source==='gongfeng')&&issue.externalRef;
     const retry=c.writeBackStatus==='failed'?`<button class="button primary small" data-retry-clarify>重试写回原单</button>`:'';
@@ -1007,7 +1008,7 @@ function conversationRepoCards(issue,data){
 // 对话需求的阶段卡片：合入为绿、进行中为蓝；没合入就关闭的保持中性，不当成交付成功。
 function conversationHeadState(issue){
   const st=issueCurrentStage(issue);
-  if(issueManuallyClosed(issue))return{tone:'',label:'需求已关闭',hint:'需求已在 LoopForge 中手动关闭，需要继续时先重新打开'};
+  if(issueManuallyClosed(issue))return{tone:'',label:'需求已关闭',hint:'需求已在 Drydock 中手动关闭，需要继续时先重新打开'};
   if(issueTrackerClosed(issue)&&!issueMergedDelivery(issue))return{tone:'',label:st.label,hint:'外部工作项已关闭'};
   if(deliveryLocked(issue)){
     const merged=issueMergedDelivery(issue);
@@ -1063,7 +1064,7 @@ function sopPane(issue,data){
     const wf=(state.data.workflows||[]).find(w=>w.id===lane.workflowId);
     const laneRun=lane.latestRunId?(state.data.runs||[]).find(r=>r.id===lane.latestRunId):null;
     const open=openId===lane.workflowId;
-    const stageRows=(stages,depth)=>(stages||[]).map(n=>`<div class="node-progress-row${depth?' is-child-stage':''}"${depth?` style="padding-left:${depth*20}px"`:''}><span class="node-name">${depth?'└ ':''}${escapeHTML(n.name||n.nodeId)}</span><div class="node-progress-track"><i style="width:${['succeeded','failed','skipped'].includes(n.status)?100:n.status==='running'||n.status==='waiting_approval'?55:0}%;background:${n.status==='succeeded'?'#34d399':n.status==='failed'?'#f87171':n.status==='waiting_approval'?'#fbbf24':n.status==='running'?'#5b8cff':'#64748b'}"></i></div><span class="status ${n.status}" style="flex-shrink:0">${statusText(n.status)||'未开始'}</span>${n.childRunId?`<button type="button" class="button ghost small" data-open-run="${escapeHTML(n.childRunId)}" title="查看这个子 LOOP 的运行">查看</button>`:''}${!depth&&!issueManuallyClosed(issue)&&!issueTrackerClosed(issue)&&canRerunFromHere(laneRun,n.nodeId)?`<button type="button" class="button ghost small" data-rerun-from-here="${escapeHTML(n.nodeId)}" data-run="${escapeHTML(lane.latestRunId)}">从这里重跑</button>`:''}</div>${stageRows(n.children,depth+1)}`).join('');
+    const stageRows=(stages,depth)=>(stages||[]).map(n=>`<div class="node-progress-row${depth?' is-child-stage':''}"${depth?` style="padding-left:${depth*20}px"`:''}><span class="node-name">${depth?'└ ':''}${escapeHTML(n.name||n.nodeId)}</span><div class="node-progress-track"><i style="width:${['succeeded','failed','skipped'].includes(n.status)?100:n.status==='running'||n.status==='waiting_approval'?55:0}%;background:${n.status==='succeeded'?'#00b42a':n.status==='failed'?'#f53f3f':n.status==='waiting_approval'?'#ff7d00':n.status==='running'?'#1677ff':'#86909c'}"></i></div><span class="status ${n.status}" style="flex-shrink:0">${statusText(n.status)||'未开始'}</span>${n.childRunId?`<button type="button" class="button ghost small" data-open-run="${escapeHTML(n.childRunId)}" title="查看这个子 LOOP 的运行">查看</button>`:''}${!depth&&!issueManuallyClosed(issue)&&!issueTrackerClosed(issue)&&canRerunFromHere(laneRun,n.nodeId)?`<button type="button" class="button ghost small" data-rerun-from-here="${escapeHTML(n.nodeId)}" data-run="${escapeHTML(lane.latestRunId)}">从这里重跑</button>`:''}</div>${stageRows(n.children,depth+1)}`).join('');
     const nodeRows=stageRows(plannedSOPNodes(lane,wf),0);
     const singleSOP=effectiveIssueSOPBindings(issue).length<=1;
     const actionWorkflow=singleSOP&&String(issue.workflowId||'').trim()?issue.workflowId:lane.workflowId;
@@ -1118,14 +1119,21 @@ function artifactsPane(data){
   const run=data.run;
   const issueProtoHTML=issueAttachmentProtoPreviewHTML(data.issue,data.attachments);
   if((!run||!run.artifacts?.length)&&data.issue&&conversationWorkspaceIssue(data.issue,run))return `${issueProtoHTML}<div class="detail-empty">对话需求在会话里直接改代码，不产出 LOOP 节点产物。<br>改动见「代码交付」，过程见会话记录。</div>`;
-  if(!run||!run.artifacts?.length)return `${issueProtoHTML}<div class="detail-empty">该需求尚未产生交付物。执行 LOOP 后，节点按产物契约冻结不可变快照。</div>`;
+  if(!run||!run.artifacts?.length){
+    // A prototype-only run has no artifact rows but still has a page to open.
+    const onlyProto=run?.preview?.status==='ready'&&typeof runStaticPreviewCardHTML==='function'?runStaticPreviewCardHTML(run):'';
+    if(onlyProto)return `<div class="detail-section"><h3>${lfT('交互原型预览','Interactive prototype preview')}<span class="sub">${lfT('运行产出静态原型页面，支持直接交互与放大查看','The run produced a static prototype page you can interact with and expand')}</span></h3>${onlyProto}</div>`;
+    return `${issueProtoHTML}<div class="detail-empty">该需求尚未产生交付物。执行 LOOP 后，节点按产物契约冻结不可变快照。</div>`;
+  }
   const grouped=new Map();
   for(const artifact of run.artifacts){
     if(!grouped.has(artifact.nodeId))grouped.set(artifact.nodeId,[]);
     grouped.get(artifact.nodeId).push(artifact);
   }
   const wf=run.workflowSnapshot;
-  const runProtoHTML=typeof runHtmlPrototypePreviewHTML==='function'?runHtmlPrototypePreviewHTML(run,run.artifacts,state.issueRunProtoIndex||0,{selectAttr:'data-select-run-proto',showNodeName:true}):'';
+  const runProtoHTML=((typeof runPrefersStaticPreview==='function'&&runPrefersStaticPreview(run,run.artifacts)&&typeof runStaticPreviewCardHTML==='function')?runStaticPreviewCardHTML(run):'')||
+    (typeof runHtmlPrototypePreviewHTML==='function'?runHtmlPrototypePreviewHTML(run,run.artifacts,state.issueRunProtoIndex||0,{selectAttr:'data-select-run-proto',showNodeName:true}):'')||
+    (run?.preview?.status==='ready'&&typeof runStaticPreviewCardHTML==='function'?runStaticPreviewCardHTML(run):'');
   const protoBlock=runProtoHTML?`<div class="detail-section"><h3>交互原型预览<span class="sub">运行交付的 HTML 原型，支持直接交互与放大查看</span></h3>${runProtoHTML}</div>`:(issueProtoHTML?`<div class="detail-section"><h3>需求阶段 HTML 原型<span class="sub">随需求附带的交互原型</span></h3>${issueProtoHTML}</div>`:'');
   const html=[...grouped].map(([nodeId,list])=>`<div class="detail-section"><h3>${escapeHTML(wf?.nodes?.find(n=>n.id===nodeId)?.name||lfT('交付节点','Delivery step'))}</h3>${nodeArtifactsHTML(list,run.nodes?.[nodeId]||{})}</div>`).join('');
   return protoBlock+html+`<div class="detail-section"><h3>运行信息</h3><div class="delivery-run" data-open-run="${escapeHTML(run.id)}"><span class="dot ${run.status}"></span><div style="flex:1;min-width:0"><div class="strong ellipsis">${escapeHTML(run.workflowSnapshot?.name||run.workflowId)}</div><div class="muted" style="font-size:10.5px">${run.id} · ${runDisplayStatus(run)} · ${duration(run.durationMs)}</div></div><button class="button ghost small">查看运行</button></div></div>`;
@@ -1317,7 +1325,7 @@ function activityPane(issue,data){
   const commentHtml=comments.slice().reverse().map(c=>`<div class="comment-row"><div class="muted" data-i18n-skip>${escapeHTML(c.authorType==='agent'?'Agent':c.authorId||lfT('成员','Member'))} · ${new Date(c.createdAt).toLocaleString()}</div><p data-i18n-skip>${escapeHTML(c.body)}</p></div>`).join('')||'<div class="detail-empty compact">暂无讨论</div>';
   const pending=issueCommentSubmissions.has(issue.id)?' disabled':'';
   const commentForm=issueDiscussionWritable(issue)
-    ?`<form class="issue-comment-form" data-issue-comment><label for="issueCommentBody">${lfT('添加评论','Add a comment')}</label><textarea id="issueCommentBody" class="input" name="body" rows="3" aria-describedby="issueCommentHint" required${pending?' readonly':''}>${escapeHTML(issueCommentDrafts.get(issue.id)||'')}</textarea><div class="issue-comment-footer"><small id="issueCommentHint">${lfT('评论保存在 LoopForge。','Comments are saved in LoopForge.')}</small><button type="submit" class="button primary small"${pending}>${lfT('发表评论','Post comment')}</button></div><p role="status"></p></form>`
+    ?`<form class="issue-comment-form" data-issue-comment><label for="issueCommentBody">${lfT('添加评论','Add a comment')}</label><textarea id="issueCommentBody" class="input" name="body" rows="3" aria-describedby="issueCommentHint" required${pending?' readonly':''}>${escapeHTML(issueCommentDrafts.get(issue.id)||'')}</textarea><div class="issue-comment-footer"><small id="issueCommentHint">${lfT('评论保存在 Drydock。','Comments are saved in Drydock.')}</small><button type="submit" class="button primary small"${pending}>${lfT('发表评论','Post comment')}</button></div><p role="status"></p></form>`
     :`<p class="muted" data-i18n-skip>${lfT('有写入权限的成员可在这里发表评论。','Project members with write access can comment here.')}</p>`;
   const items=[];
   for(const item of [task,data.deletionTask].filter((t,i,all)=>t&&all.findIndex(x=>x?.id===t.id)===i)){

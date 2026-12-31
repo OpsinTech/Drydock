@@ -114,6 +114,7 @@ type RunnerWorkspaceRequest struct {
 	Path            string              `json:"path,omitempty"`
 	Query           string              `json:"query,omitempty"`
 	Ref             string              `json:"ref,omitempty"`
+	Scope           string              `json:"scope,omitempty"`
 	Repositories    []RepositoryContext `json:"repositories,omitempty"`
 }
 

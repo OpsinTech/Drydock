@@ -109,7 +109,7 @@ func (h *runsHandlers) workspaceRestoreStatus(c *gin.Context) {
 		c.JSON(404, gin.H{"error": "运行不存在"})
 		return
 	}
-	if _, allowed := h.projectRunUser(c, run.ExecutionContext.ProjectID); !allowed {
+	if _, allowed := h.runReadUser(c, run); !allowed {
 		return
 	}
 	owner, ok := h.workspaceOwner(run)
@@ -157,6 +157,12 @@ func (h *runsHandlers) touchWorkspaceBrowse(c *gin.Context, run domain.Run) {
 	if !ok {
 		return
 	}
+	if run.IsPersonalWorkspace() {
+		if user.ID > 0 && user.ID == run.ExecutionContext.ResponsibleUserID {
+			_ = h.repo.TouchWorkspaceUse(run.ID, time.Now().UTC())
+		}
+		return
+	}
 	access := assistantHandlers{deps: h.deps}
 	if access.workbenchProjectAllowed(c, run.ExecutionContext.ProjectID, user.ID) {
 		_ = h.repo.TouchWorkspaceUse(run.ID, time.Now().UTC())
@@ -168,7 +174,7 @@ func (h *runsHandlers) workspaceActivity(c *gin.Context) {
 		c.JSON(404, gin.H{"error": "运行不存在"})
 		return
 	}
-	if _, allowed := h.projectRunUser(c, run.ExecutionContext.ProjectID); !allowed {
+	if _, allowed := h.runReadUser(c, run); !allowed {
 		return
 	}
 	owner, ok := h.workspaceOwner(run)

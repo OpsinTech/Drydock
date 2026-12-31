@@ -30,6 +30,11 @@ type cliModelProbeResult struct {
 	Connected bool   `json:"connected,omitempty"`
 	Error     string `json:"error,omitempty"`
 	Code      string `json:"code,omitempty"`
+	// Hint is the actionable next step when Code names a known misconfiguration.
+	Hint string `json:"hint,omitempty"`
+	// CLIMissing means the endpoint may be fine but this server lacks the CLI,
+	// so the conversation still cannot run here.
+	CLIMissing bool `json:"cliMissing,omitempty"`
 }
 
 const assistantAnthropicAPIBase = "https://api.anthropic.com"
@@ -56,10 +61,14 @@ func (h *usersHandlers) probeCLIModels(c *gin.Context) {
 		// while "" means the official endpoint.
 		BaseURL *string `json:"baseUrl"`
 		// Protocol is the agent CLI's form value; null keeps the stored one.
-		Protocol           *string `json:"protocol"`
-		Environment        *string `json:"environment"`
-		ConnectOnly        bool    `json:"connectOnly"`
-		ClaudeCodeAuthMode string  `json:"claudeCodeAuthMode"`
+		Protocol    *string `json:"protocol"`
+		Environment *string `json:"environment"`
+		ConnectOnly bool    `json:"connectOnly"`
+		// Model and VerifyChat ask for a real completion check: a model list
+		// alone does not prove the CLI can talk to this gateway.
+		Model              string `json:"model"`
+		VerifyChat         bool   `json:"verifyChat"`
+		ClaudeCodeAuthMode string `json:"claudeCodeAuthMode"`
 	}
 	if !decode(c, &req) {
 		return
@@ -74,6 +83,11 @@ func (h *usersHandlers) probeCLIModels(c *gin.Context) {
 		return
 	}
 	apiKey, baseURL, protocol, environment := strings.TrimSpace(req.APIKey), "", "", ""
+	// storedBaseURL is the endpoint the saved catalog belongs to. A probe of a
+	// different Base URL must not reuse those models, and must never send the
+	// stored credential to an endpoint chosen by this request.
+	storedBaseURL := ""
+	storedEnvironment := ""
 	if h.repo != nil {
 		if stored, found := h.repo.User(id); found {
 			storedKey, storedURL := assistantEngineCredential(stored, engine)
@@ -81,21 +95,23 @@ func (h *usersHandlers) probeCLIModels(c *gin.Context) {
 				apiKey = storedKey
 			}
 			baseURL, protocol = storedURL, assistantEngineProtocol(stored, engine)
-			environment = stored.CodeBuddyInternetEnvironment
+			storedBaseURL = storedURL
+			storedEnvironment = stored.CodeBuddyInternetEnvironment
+			environment = storedEnvironment
 		}
-	}
-	if req.BaseURL != nil {
-		baseURL = strings.TrimSpace(*req.BaseURL)
 	}
 	if req.Protocol != nil && runtime.IsAgentCLI(engine) {
 		protocol = runtime.AgentCLIProtocol(engine, *req.Protocol)
 	}
-	c.Header("Cache-Control", "private, no-store")
-	if engine == assistantEngineClaude && req.ClaudeCodeAuthMode != "" {
-		apiKey, err = domain.NormalizeClaudeCodeCredential(apiKey, req.ClaudeCodeAuthMode)
-		if err != nil {
-			c.JSON(http.StatusOK, cliModelProbeResult{Error: err.Error()})
-			return
+	if req.BaseURL != nil {
+		baseURL = strings.TrimSpace(*req.BaseURL)
+		if engine == runtime.AgentCLIAntigravity && protocol == runtime.AgentCLIProtocolGemini {
+			if normalized, err := domain.NormalizeAntigravityGeminiBaseURL(baseURL); err != nil {
+				c.JSON(http.StatusOK, cliModelProbeResult{Error: err.Error()})
+				return
+			} else {
+				baseURL = normalized
+			}
 		}
 	}
 	if engine == assistantEngineCodeBuddy && req.Environment != nil {
@@ -110,6 +126,27 @@ func (h *usersHandlers) probeCLIModels(c *gin.Context) {
 		}
 		environment = selected
 	}
+	clearedForNewEndpoint := false
+	if strings.TrimSpace(req.APIKey) == "" && apiKey != "" {
+		baseURLChanged := req.BaseURL != nil && !probeSameModelEndpoint(engine, protocol, baseURL, storedBaseURL)
+		environmentChanged := engine == assistantEngineCodeBuddy && req.Environment != nil && environment != storedEnvironment
+		if baseURLChanged || environmentChanged {
+			// The request overrides Base URL or CodeBuddy environment without
+			// supplying a fresh key: using the saved credential would disclose
+			// it to that target.
+			apiKey = ""
+			clearedForNewEndpoint = true
+		}
+	}
+	c.Header("Cache-Control", "private, no-store")
+	if engine == assistantEngineClaude && req.ClaudeCodeAuthMode != "" && apiKey != "" {
+		var err error
+		apiKey, err = domain.NormalizeClaudeCodeCredential(apiKey, req.ClaudeCodeAuthMode)
+		if err != nil {
+			c.JSON(http.StatusOK, cliModelProbeResult{Error: err.Error()})
+			return
+		}
+	}
 	configuredBaseURL := baseURL
 	enterprise := engine == assistantEngineCodeBuddy && domain.CodeBuddyUsesEnterpriseEndpoint(environment)
 	if enterprise && baseURL == "" {
@@ -119,13 +156,23 @@ func (h *usersHandlers) probeCLIModels(c *gin.Context) {
 	if engine == assistantEngineCodeBuddy && (baseURL == "" || enterprise) {
 		credential := runtime.CodeBuddyCredential{APIKey: apiKey, BaseURL: baseURL, InternetEnvironment: environment}
 		if req.ConnectOnly {
-			c.JSON(http.StatusOK, probeCodeBuddyConnection(c.Request.Context(), id, credential))
+			result := probeCodeBuddyConnection(c.Request.Context(), id, credential)
+			if clearedForNewEndpoint && !result.Connected && strings.HasPrefix(result.Error, "请先填写") {
+				result.Code = "api_key_required_for_new_endpoint"
+				result.Hint = cliProbeClearedForNewEndpointHint
+			}
+			c.JSON(http.StatusOK, result)
 			return
 		}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
 		defer cancel()
 		if enterprise {
-			c.JSON(http.StatusOK, probeEnterpriseCodeBuddyModels(ctx, credential))
+			result := probeEnterpriseCodeBuddyModels(ctx, credential)
+			if clearedForNewEndpoint && len(result.Models) == 0 && strings.HasPrefix(result.Error, "请先填写") {
+				result.Code = "api_key_required_for_new_endpoint"
+				result.Hint = cliProbeClearedForNewEndpointHint
+			}
+			c.JSON(http.StatusOK, result)
 			return
 		}
 		models := cliModelsOf(codeBuddyDiscoveredModels(discoverCLIModels(ctx, environment, apiKey)))
@@ -148,12 +195,21 @@ func (h *usersHandlers) probeCLIModels(c *gin.Context) {
 		h.probeCursorModels(c, apiKey)
 		return
 	}
+	if req.VerifyChat || req.ConnectOnly {
+		// A model list only proves the gateway lists models. A failing turn
+		// usually fails on the wire protocol instead, so verify a real
+		// completion and name the cause when it fails.
+		if result, done := h.probeCLIChat(c.Request.Context(), id, engine, protocol, req.ClaudeCodeAuthMode, apiKey, configuredBaseURL, storedBaseURL, req.Model, req.VerifyChat, clearedForNewEndpoint); done {
+			c.JSON(http.StatusOK, result)
+			return
+		}
+	}
 	if baseURL == "" && apiKey == "" {
 		c.JSON(http.StatusOK, cliModelProbeResult{Models: cliModelsWithEfforts(engine, cliModelsOf(assistantEngineBuiltinModels(engine)), ""), Source: "builtin"})
 		return
 	}
 	if apiKey == "" {
-		c.JSON(http.StatusOK, cliModelProbeResult{Error: "请先填写 " + assistantEngineLabel(engine) + " API Key"})
+		c.JSON(http.StatusOK, cliProbeMissingAPIKeyResult(engine, clearedForNewEndpoint))
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
@@ -193,10 +249,61 @@ func (h *usersHandlers) probeCLIModels(c *gin.Context) {
 		return
 	}
 	if len(models) == 0 {
-		c.JSON(http.StatusOK, cliModelProbeResult{Connected: true, Error: "服务没有返回可用模型，可以手动添加模型"})
+		result := cliModelProbeResult{Connected: true, Error: "服务没有返回可用模型，可以手动添加模型"}
+		if req.ConnectOnly {
+			if missingCLI := cliProbeMissingCLI(engine); missingCLI != "" {
+				result.CLIMissing = true
+				result.Connected = false
+				result.Code = "cli_missing"
+				result.Error = missingCLI
+				result.Hint = cliProbeMissingCLIHint
+			}
+		}
+		c.JSON(http.StatusOK, result)
 		return
 	}
-	c.JSON(http.StatusOK, cliModelProbeResult{Models: cliModelsWithEfforts(engine, cliModelsOf(models), configuredBaseURL), Source: source, Connected: true})
+	result := cliModelProbeResult{Models: cliModelsWithEfforts(engine, cliModelsOf(models), configuredBaseURL), Source: source, Connected: true}
+	if req.ConnectOnly {
+		if missingCLI := cliProbeMissingCLI(engine); missingCLI != "" {
+			result.CLIMissing = true
+			result.Connected = false
+			result.Code = "cli_missing"
+			result.Error = missingCLI
+			result.Hint = cliProbeMissingCLIHint
+		}
+	}
+	c.JSON(http.StatusOK, result)
+}
+
+const cliProbeClearedForNewEndpointHint = "已修改服务地址或网络环境，为避免将已保存凭据发送到新目标，请重新填写对应 API Key 后再测试。"
+
+func cliProbeMissingAPIKeyResult(engine string, clearedForNewEndpoint bool) cliModelProbeResult {
+	result := cliModelProbeResult{Error: "请先填写 " + assistantEngineLabel(engine) + " API Key"}
+	if clearedForNewEndpoint {
+		result.Code = "api_key_required_for_new_endpoint"
+		result.Hint = cliProbeClearedForNewEndpointHint
+	}
+	return result
+}
+
+// probeSameModelEndpoint reports whether rawBaseURL names the same endpoint as
+// storedBaseURL for engine. It normalizes trailing slashes and, for agy's
+// Gemini service address, strips an optional /v1beta suffix.
+func probeSameModelEndpoint(engine, protocol, rawBaseURL, storedBaseURL string) bool {
+	normalize := func(raw string) string {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return ""
+		}
+		if engine == runtime.AgentCLIAntigravity && protocol == runtime.AgentCLIProtocolGemini {
+			if normalized, err := domain.NormalizeAntigravityGeminiBaseURL(raw); err == nil {
+				raw = normalized
+			}
+		}
+		return strings.TrimRight(raw, "/")
+	}
+	a, b := normalize(rawBaseURL), normalize(storedBaseURL)
+	return a == b
 }
 
 func probeEnterpriseCodeBuddyModels(ctx context.Context, credential runtime.CodeBuddyCredential) cliModelProbeResult {
@@ -255,16 +362,13 @@ func discoverGeminiModels(ctx context.Context, key, baseURL string) ([]assistant
 	if baseURL == "" {
 		baseURL = domain.GeminiAPIBaseURL
 	}
-	client := *http.DefaultClient
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return discoverGeminiModelsWithClient(ctx, &client, key, baseURL)
+	client := approvalHTTPClientFactory(10 * time.Second)
+	return discoverGeminiModelsWithClient(ctx, client, key, baseURL)
 }
 
 func discoverGeminiModelsWithClient(ctx context.Context, client *http.Client, key, baseURL string) ([]assistantDiscoveredModel, error) {
 	if client == nil {
-		c := *http.DefaultClient
-		c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		client = &c
+		client = approvalHTTPClientFactory(10 * time.Second)
 	}
 	var models []assistantDiscoveredModel
 	seen := map[string]bool{}

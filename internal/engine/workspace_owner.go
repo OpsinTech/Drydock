@@ -42,10 +42,10 @@ func nodeControlKey(r domain.Run, nodeID string) string {
 func (e *Engine) workspaceBind(r domain.Run) (string, string) {
 	if sharesWorkspace(r) {
 		if owner, ok := e.repo.RunState(workspaceRunID(r)); ok && strings.TrimSpace(owner.WorkspaceRoot) != "" {
-			return owner.WorkspaceHost, owner.WorkspaceRoot
+			return owner.EffectiveRuntimeNodeID(), owner.WorkspaceRoot
 		}
 	}
-	return r.WorkspaceHost, r.WorkspaceRoot
+	return r.EffectiveRuntimeNodeID(), r.WorkspaceRoot
 }
 
 // hasCodeWorkspace reports whether losing r's workspace loses code changes:

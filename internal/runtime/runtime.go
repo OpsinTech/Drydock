@@ -91,6 +91,9 @@ type ProviderCredential struct {
 	// Models is the user's saved model catalog, including the metadata used
 	// to resolve Cursor model families and Codex context window overrides.
 	Models []domain.CLIModel
+	// DisableBetas asks a remote executor to apply the Claude Code
+	// compatibility surface even though the env opt-in is host-local.
+	DisableBetas bool `json:",omitempty"`
 }
 
 type InvocationOptions struct {
@@ -103,6 +106,7 @@ type InvocationOptions struct {
 	Repositories          []domain.RepositoryContext
 	RunnerLogin           bool
 	CodexContextWindow    int64
+	ClaudeMaxOutputTokens int64
 	// BrowserMCP is resolved on the executing host, never sent to a runner.
 	BrowserMCP *domain.MCPServerDefinition `json:"-"`
 	// DisableBrowser skips automatic browser provisioning for this invocation.

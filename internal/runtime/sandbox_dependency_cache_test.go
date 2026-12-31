@@ -178,7 +178,7 @@ func TestSandboxDependencyCacheSweepsExpiredInactiveWorkspaces(t *testing.T) {
 			}
 		}
 	}
-	lock, err := manager.acquireLock(t.Context(), "locked")
+	lock, err := manager.acquireDepCacheLock(t.Context(), "locked", true)
 	if err != nil {
 		t.Fatal(err)
 	}

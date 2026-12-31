@@ -13,12 +13,25 @@ import (
 	"time"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 )
 
 // A missing/mismatched service credential is not a model or node failure.
 // Retrying the same node cannot repair it and must not trigger upstream rework.
 var ErrWorkspaceControlConfiguration = errors.New("工作区控制通道配置错误")
+
+// ErrWorkspaceHostOffline reports that the node owning a run's workspace is
+// unreachable or no longer matches, rather than a control credential issue.
+var ErrWorkspaceHostOffline = errors.New("工作区原执行节点已离线")
+
+// ErrNodeControlNotConnected reports that no persistent control transport is
+// connected for the target node, so callers should fall back to HTTP.
+var ErrNodeControlNotConnected = errors.New("节点控制长连接未建立")
+
+// NodeControlTransportFunc forwards workspace control requests over a
+// persistent node connection keyed by runtime node ID.
+type NodeControlTransportFunc func(ctx context.Context, nodeID string, run domain.Run, request domain.RunnerWorkspaceRequest) (domain.RunnerWorkspaceResponse, error)
 
 func workspaceOperationLabel(operation string) string {
 	switch operation {
@@ -58,15 +71,31 @@ func (e *Engine) requestWorkspaceCheckpoint(ctx context.Context, run domain.Run,
 	apiBase, token := e.workspaceControlBase, e.controlToken
 	e.mu.Unlock()
 	base := ""
-	if e.defaultExecutionRunner(run) != "" {
+	operation := workspaceOperationLabel(request.Operation)
+	if isRunner := e.defaultExecutionRunner(run) != ""; isRunner {
 		if e.WorkspaceCheckpointTransport != nil {
 			return e.WorkspaceCheckpointTransport(ctx, run, request)
 		}
 		base = apiBase
 	} else if e.foreignWorkspaceBind(run) {
-		base = e.repo.WorkspaceHostControlURL(run.WorkspaceHost)
+		host, boundRoot := e.workspaceBind(run)
+		if e.ownsWorkspaceHost(host) {
+			return domain.RunnerWorkspaceResponse{}, fmt.Errorf("%w：无法%s；工作区绑定目录 %s 与当前节点目录不一致", ErrWorkspaceHostOffline, operation, boundRoot)
+		}
+		if e.NodeControlTransport != nil {
+			if request.CheckpointLease == "" {
+				request.CheckpointLease = ConversationWorkspaceToken(ctx, request.RunID)
+			}
+			resp, err := e.NodeControlTransport(ctx, host, run, request)
+			if !errors.Is(err, ErrNodeControlNotConnected) {
+				return resp, err
+			}
+		}
+		if !e.repo.WorkspaceHostAlive(host) {
+			return domain.RunnerWorkspaceResponse{}, fmt.Errorf("%w：无法%s；节点 %s 当前未在线", ErrWorkspaceHostOffline, operation, host)
+		}
+		base = e.repo.WorkspaceHostControlURL(host)
 	}
-	operation := workspaceOperationLabel(request.Operation)
 	if token == "" {
 		return domain.RunnerWorkspaceResponse{}, fmt.Errorf("%w：无法%s；请为 API 和 Worker 配置相同的 AGENTFLOW_CONTROL_TOKEN", ErrWorkspaceControlConfiguration, operation)
 	}
@@ -209,8 +238,12 @@ func (e *Engine) HandleWorkspaceCheckpoint(w http.ResponseWriter, r *http.Reques
 			if err != nil {
 				result.Error = err.Error()
 				result.Status = 409
+				if errors.Is(err, repo.ErrWorkspaceInUse) {
+					result.Code = domain.WorkspaceErrorBusy
+				}
 				break
 			}
+			env.interruptPrewarm()
 			env.nodeMu.Lock()
 			state, err := runtime.RecordWorkspacePreparation(r.Context(), env.sandbox, *request.Workflow, request.Repositories, request.PreparationNodeID, request.PreparationOutput)
 			env.nodeMu.Unlock()
@@ -254,6 +287,9 @@ func (e *Engine) HandleWorkspaceCheckpoint(w http.ResponseWriter, r *http.Reques
 			if err != nil {
 				result.Error = err.Error()
 				result.Status = 409
+				if errors.Is(err, repo.ErrWorkspaceInUse) {
+					result.Code = domain.WorkspaceErrorBusy
+				}
 			}
 		}
 	} else {

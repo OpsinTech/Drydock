@@ -67,8 +67,8 @@
   content: "";
   box-sizing: border-box;
   position: absolute;
-  top: 14px;
-  bottom: 14px;
+  top: 0;
+  bottom: 0;
   left: 0;
   width: min(var(--sidebar-width), 100%);
   opacity: 1;
@@ -81,15 +81,16 @@
 
 .chat-shell::before {
   z-index: 1;
-  border: 1px solid var(--navigation-border);
-  border-radius: 16px;
+  border: 0;
+  border-right: 1px solid var(--navigation-border);
+  border-radius: 0;
   background: var(--surface);
-  box-shadow: 0 2px 8px #00000006;
+  box-shadow: none;
 }
 
 .chat-shell::after {
   z-index: 0;
-  border-radius: 0 16px 16px 0;
+  border-radius: 0;
   background: var(--navigation-rail);
 }
 
@@ -107,17 +108,22 @@
 .chat-shell:not(.sidebar-hidden) > .brand {
   position: absolute;
   left: 0;
-  top: 14px;
+  top: 0;
   z-index: 11;
   width: min(var(--sidebar-width), 100vw);
-  height: calc(var(--navigation-header-height) - 14px);
+  height: var(--navigation-header-height);
   margin-top: 0;
-  padding: 0 16px 0 18px;
+  padding: 0 12px 0 16px;
   border: 0;
+  border-bottom: 1px solid var(--line);
   background: transparent;
   transition-property: width, top, height;
   transition-duration: 0s;
   transition-timing-function: var(--navigation-motion-ease);
+}
+
+.chat-shell.home-shell > .brand {
+  border-bottom-color: transparent;
 }
 
 .chat-shell > .brand > .brand-home,
@@ -125,7 +131,7 @@
   display: flex;
   flex-shrink: 1;
   min-width: 0;
-  max-width: calc(var(--sidebar-width) - 100px);
+  max-width: calc(var(--sidebar-width) - 68px);
   overflow: hidden;
   white-space: nowrap;
   opacity: 1;
@@ -140,8 +146,10 @@
 
 .chat-shell:is(.sidebar-hidden, .sidebar-entering) > .brand {
   top: 0;
-  width: 62px;
+  width: 52px;
   height: var(--navigation-header-height);
+  padding: 0 10px;
+  border-bottom-color: transparent;
 }
 
 .chat-shell:is(.sidebar-hidden, .sidebar-entering) > .brand > .brand-home {
@@ -168,7 +176,7 @@
     position: absolute;
     grid-area: 1 / 1 / -1 / -1;
     top: var(--navigation-header-height);
-    bottom: 14px;
+    bottom: 0;
     left: 0;
     margin-bottom: 0;
   }

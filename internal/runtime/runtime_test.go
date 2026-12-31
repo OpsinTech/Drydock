@@ -50,7 +50,10 @@ func TestLocalWorkspaceGitDiscoveryCannotReachParent(t *testing.T) {
 		t.Fatalf("git init: %v %s", err, out)
 	}
 	if out, err := sandbox.Exec(context.Background(), CommandSpec{Argv: []string{"git", "-C", checkout, "rev-parse", "--show-toplevel"}}, nil); err != nil || strings.TrimSpace(out) != checkout {
-		t.Fatalf("child checkout unavailable: %v %s", err, out)
+		resolved, _ := filepath.EvalSymlinks(checkout)
+		if err != nil || strings.TrimSpace(out) != resolved {
+			t.Fatalf("child checkout unavailable: %v %s (resolved=%s)", err, out, resolved)
+		}
 	}
 }
 

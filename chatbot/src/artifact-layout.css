@@ -3,12 +3,13 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  min-height: 34px;
+  width: 32px;
+  height: 30px;
+  min-height: 30px;
   overflow: clip;
   border: 1px solid transparent;
-  border-radius: 9px;
-  padding: 0 10px;
+  border-radius: 7px;
+  padding: 0 8px;
   background: transparent;
   color: var(--navigation-secondary);
   font-size: 12px;
@@ -44,7 +45,7 @@
   height: 12px;
   padding: 0 3px;
   border-radius: 999px;
-  background: #5273dc;
+  background: var(--hui-accent, #1677ff);
   color: #fff;
   box-shadow: 0 0 0 1.5px var(--surface);
   font-size: 8px;
@@ -91,6 +92,15 @@
 .chat-shell.artifact-resizing {
   user-select: none;
 }
+/* While the sash moves, the workbench frames keep running but must not
+   swallow pointer events or trap the drag. */
+.chat-shell.artifact-resizing iframe {
+  pointer-events: none;
+}
+.chat-shell .artifact-panel [hidden],
+.chat-shell .artifact-panel [inert] {
+  display: none !important;
+}
 .chat-shell.with-panel.artifact-compact {
   --artifact-sash-track: 0px;
   --artifact-panel-track: 0px;
@@ -120,6 +130,13 @@
 .chat-shell.with-panel:is(.artifact-entering, .artifact-closing) > .artifact-panel {
   opacity: 0;
   pointer-events: none;
+}
+/* Keep-alive workbench containers are hidden, not unmounted, so their iframes
+   and screencast sockets survive tab switches. */
+.chat-shell .artifact-panel .artifact-panel-keep-alive[hidden] {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
 }
 .chat-shell.with-panel.artifact-entering > .artifact-panel {
   /* The hidden mounting frame establishes the start before the next paint. */

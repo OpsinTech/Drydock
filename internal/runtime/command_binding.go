@@ -156,7 +156,7 @@ func bindCommand(ctx context.Context, sandbox Sandbox, workspace string, command
 			}
 			bound.Argv = argv
 		case BindClaudeCode:
-			if !BindClaudeCodeCredential(bound.environment, credentials.ClaudeCode.APIKey, credentials.ClaudeCode.BaseURL) {
+			if !BindClaudeCodeCredentialWithCompat(bound.environment, credentials.ClaudeCode.APIKey, credentials.ClaudeCode.BaseURL, credentials.ClaudeCode.DisableBetas) {
 				return CommandSpec{}, fmt.Errorf("需求责任人未配置 Claude Code API Key，请在个人配置中配置")
 			}
 		case BindAgentCLI:

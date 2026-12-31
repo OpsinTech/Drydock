@@ -46,7 +46,7 @@
   let host, slots, timer, composing = false;
 
   function space() { return S.spaces.find(s => s.id === S.activeId) || null; }
-  function person(id) { return S.people[id] || { id, name: id === 'ai' ? 'LoopForge AI' : '成员' }; }
+  function person(id) { return S.people[id] || { id, name: id === 'ai' ? 'Drydock AI' : '成员' }; }
   function projectName(id) { return S.projects.find(p => p.id === id)?.name || ''; }
   function currentProject() { return (typeof window.currentProject === 'function' && window.currentProject()?.id) || S.projects[0]?.id || ''; }
 
@@ -200,7 +200,7 @@
     const s = space();
     const near = slots.timeline.scrollHeight - slots.timeline.scrollTop - slots.timeline.clientHeight < 80;
     if (S.booting) { slots.timeline.innerHTML = '<div class="empty-main">正在读取会话…</div>'; return; }
-    if (S.error) { slots.timeline.innerHTML = `<div class="empty-main"><h2>无法连接 LoopForge 后端</h2><p class="muted">${esc(S.error)}</p></div>`; return; }
+    if (S.error) { slots.timeline.innerHTML = `<div class="empty-main"><h2>无法连接 Drydock 后端</h2><p class="muted">${esc(S.error)}</p></div>`; return; }
     if (!s) { slots.timeline.innerHTML = '<div class="empty-main"><h2>还没有可访问的项目</h2></div>'; return; }
     if (!s.messages.length) {
       const prompts = ['帮我做一个能在侧边栏打开的页面 demo', '做一页产品介绍 PPT', '跑一个 LOOP，并在旁边看进度', '先帮我把这件事理清楚'];
@@ -283,7 +283,7 @@
         : `<div class="msg-body">${typeof renderMarkdown === 'function' ? renderMarkdown(scrubPaths(parsed.message || '')) : esc(parsed.message).replace(/\n/g, '<br>')}</div>`;
     const drafts = (parsed.drafts || []).map((d, i) => draftCard(d, i, m.id)).join('');
     const copy = m.aiStatus === 'running' ? '' : `<button type="button" class="cx-copy" data-copy="${esc(m.id)}">复制</button>`;
-    return `<div class="cx-agent"><div class="cx-meta"><span>LoopForge</span>${copy}<time>${esc(timeLabel(m.at))}</time></div>${body}${attachmentHTML(m)}${drafts}</div>`;
+    return `<div class="cx-agent"><div class="cx-meta"><span>Drydock</span>${copy}<time>${esc(timeLabel(m.at))}</time></div>${body}${attachmentHTML(m)}${drafts}</div>`;
   }
 
   function draftCard(d, index, messageId) {
@@ -344,8 +344,18 @@
     if (isImage(a.format)) return `${head}<img class="cx-shot" alt="${esc(a.title)}" src="${rawURL(a.id)}">`;
     if (a.format === 'html' || a.kind === 'prototype') return `${head}<div class="live-frame"><iframe sandbox="allow-scripts allow-forms" src="${rawURL(a.id)}" title="${esc(a.title)}"></iframe></div>`;
     if (a.kind === 'browser' && a.url) {
-      const internal = a.url.startsWith('/');
-      return `${head}<div class="browser"><div class="browser-bar"><span class="url">${esc(a.url)}</span>${internal ? '' : `<a href="${esc(a.url)}" target="_blank" rel="noopener">新窗口打开</a>`}</div>${internal ? `<div class="live-frame"><iframe sandbox="allow-scripts allow-forms" src="${esc(a.url)}" title="${esc(a.title)}"></iframe></div>` : '<p class="muted small">外部页面在新窗口打开，避免带上平台登录态。</p>'}</div>`;
+      const url = String(a.url || '').trim();
+      const isInternalPath = url.startsWith('/') && !url.startsWith('//') && !/[\r\n]/.test(url);
+      let isExternalHttp = false;
+      if (!isInternalPath) {
+        try {
+          const parsed = new URL(url);
+          isExternalHttp = parsed.protocol === 'http:' || parsed.protocol === 'https:';
+        } catch { isExternalHttp = false; }
+      }
+      const internal = isInternalPath;
+      const safeUrl = internal || isExternalHttp ? esc(url) : '';
+      return `${head}<div class="browser"><div class="browser-bar"><span class="url">${safeUrl || esc('[blocked]')}</span>${isExternalHttp ? `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer">新窗口打开</a>` : ''}</div>${internal ? `<div class="live-frame"><iframe sandbox="allow-scripts allow-forms" src="${safeUrl}" title="${esc(a.title)}"></iframe></div>` : `<p class="muted small">${isExternalHttp ? '外部页面在新窗口打开，避免带上平台登录态。' : '仅支持站内路径或 http(s) 外部链接。'}</p>`}</div>`;
     }
     if (a.kind === 'ppt') {
       const slides = slidesOf(a);
@@ -425,7 +435,7 @@
       sendBtn.title = running ? '停止' : '发送';
     }
     const ta = slots.composer.querySelector('textarea');
-    if (ta && document.activeElement !== ta) ta.placeholder = running ? '发送会打断当前回复' : '给 LoopForge 发消息，或贴一张图';
+    if (ta && document.activeElement !== ta) ta.placeholder = running ? '发送会打断当前回复' : '给 Drydock 发消息，或贴一张图';
     bar.querySelector('.target-toggle')?.classList.toggle('ai', S.toAi);
     bar.querySelector('.target-toggle')?.classList.toggle('people', !S.toAi);
     const t = bar.querySelector('.target-toggle');
@@ -436,7 +446,7 @@
     slots.composer.innerHTML = `
       <div class="composer-wrap"><div class="composer">
         <div class="wb-files" hidden></div>
-        <textarea rows="1" placeholder="给 LoopForge 发消息，或贴一张图"></textarea>
+        <textarea rows="1" placeholder="给 Drydock 发消息，或贴一张图"></textarea>
         <input class="wb-file" type="file" multiple hidden>
         <div class="composer-bar">
           <button class="icon-btn" type="button" data-act="file" title="添加图片或文件">+</button>

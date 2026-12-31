@@ -20,34 +20,34 @@
 }
 
 .qa-dialog {
-  --qa-accent: #635bff;
-  --qa-accent-hover: #534be8;
-  --qa-accent-soft: rgb(99 91 255 / 0.12);
+  --qa-accent: #1677ff;
+  --qa-accent-hover: #0958d9;
+  --qa-accent-soft: rgb(22 119 255 / 0.10);
   --qa-ok: #16a34a;
   --qa-ok-soft: rgb(22 163 74 / 0.12);
   --qa-warn: #d97706;
   --qa-warn-soft: rgb(217 119 6 / 0.12);
   --qa-err: #dc2626;
   --qa-surface: #ffffff;
-  --qa-elevated: #f7f7f9;
-  --qa-base: #fbfbfc;
-  --qa-line: #e5e5e8;
-  --qa-line-soft: #eeeef1;
-  --qa-line-strong: #d4d4da;
-  --qa-txt: #18181b;
-  --qa-txt2: #52525b;
-  --qa-txt3: #67676f;
+  --qa-elevated: #f2f5fa;
+  --qa-base: #f4f6fa;
+  --qa-line: #e5eaf2;
+  --qa-line-soft: #eef1f6;
+  --qa-line-strong: #d4dce8;
+  --qa-txt: #1d2129;
+  --qa-txt2: #4e5969;
+  --qa-txt3: #86909c;
   /* Status hues stay for fills, dots and lines; small text uses these AA-safe tones. */
   --qa-accent-fill: var(--qa-accent);
-  --qa-accent-text: #4f46e5;
+  --qa-accent-text: #0958d9;
   --qa-ok-text: #166534;
   --qa-warn-text: #92400e;
   --qa-err-text: #b91c1c;
   --qa-hover-line: color-mix(in srgb, var(--qa-txt) 24%, var(--qa-line));
   --qa-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --sliding-surface: #ffffff;
-  --sliding-text: #18181b;
-  --sliding-muted: #71717a;
+  --sliding-text: #1d2129;
+  --sliding-muted: #86909c;
   position: relative;
   z-index: 1;
   display: flex;
@@ -55,7 +55,7 @@
   height: min(680px, 92dvh);
   overflow: hidden;
   border: 1px solid var(--qa-line);
-  border-radius: 18px;
+  border-radius: 12px;
   background: var(--qa-surface);
   color: var(--qa-txt);
   box-shadow:
@@ -72,31 +72,31 @@
 }
 
 [data-theme="dark"] .qa-dialog {
-  --qa-accent: #7c74ff;
-  --qa-accent-hover: #5a52e0;
-  --qa-accent-soft: rgb(124 116 255 / 0.16);
+  --qa-accent: #529bff;
+  --qa-accent-hover: #73b0ff;
+  --qa-accent-soft: rgb(82 155 255 / 0.16);
   --qa-ok: #34d399;
   --qa-ok-soft: rgb(52 211 153 / 0.14);
   --qa-warn: #fbbf24;
   --qa-warn-soft: rgb(251 191 36 / 0.14);
   --qa-err: #f87171;
-  --qa-surface: #18181c;
-  --qa-elevated: #202026;
-  --qa-base: #141417;
-  --qa-line: #2a2a32;
-  --qa-line-soft: #24242b;
-  --qa-line-strong: #3a3a44;
-  --qa-txt: #ededf0;
-  --qa-txt2: #b4b4be;
-  --qa-txt3: #8e8e99;
-  --qa-accent-fill: #625ae8;
-  --qa-accent-text: #9a94ff;
+  --qa-surface: #161b24;
+  --qa-elevated: #1d2432;
+  --qa-base: #0f131a;
+  --qa-line: #252e3d;
+  --qa-line-soft: #1f2735;
+  --qa-line-strong: #344156;
+  --qa-txt: #edf1f7;
+  --qa-txt2: #b8c2d1;
+  --qa-txt3: #8b96a8;
+  --qa-accent-fill: #529bff;
+  --qa-accent-text: #73b0ff;
   --qa-ok-text: #34d399;
   --qa-warn-text: #fbbf24;
   --qa-err-text: #f87171;
-  --sliding-surface: #18181c;
-  --sliding-text: #ededf0;
-  --sliding-muted: #8e8e99;
+  --sliding-surface: #161b24;
+  --sliding-text: #edf1f7;
+  --sliding-muted: #8b96a8;
 }
 
 .qa-rail {
@@ -122,7 +122,7 @@
   border-radius: 12px;
   color: var(--qa-accent);
   background: var(--qa-accent-soft);
-  box-shadow: inset 0 0 0 1px rgb(99 91 255 / 0.24);
+  box-shadow: inset 0 0 0 1px rgb(22 119 255 / 0.24);
 }
 
 .qa-rail-head h2 {
@@ -522,14 +522,14 @@
 
 .qa-select-panel {
   --sel-surface: #ffffff;
-  --sel-elevated: #f5f5f8;
-  --sel-line: #e5e5e8;
-  --sel-txt: #18181b;
-  --sel-txt2: #52525b;
-  --sel-txt3: #67676f;
-  --sel-accent: #635bff;
-  --sel-accent-text: #4f46e5;
-  --sel-accent-dim: rgb(99 91 255 / 0.1);
+  --sel-elevated: #f2f5fa;
+  --sel-line: #e5eaf2;
+  --sel-txt: #1d2129;
+  --sel-txt2: #4e5969;
+  --sel-txt3: #86909c;
+  --sel-accent: #1677ff;
+  --sel-accent-text: #0958d9;
+  --sel-accent-dim: rgb(22 119 255 / 0.1);
   position: fixed;
   z-index: 160;
   display: flex;
@@ -551,15 +551,15 @@
 }
 
 [data-theme="dark"] .qa-select-panel {
-  --sel-surface: #18181c;
-  --sel-elevated: #222228;
-  --sel-line: #2e2e36;
-  --sel-txt: #ededf0;
-  --sel-txt2: #b4b4be;
-  --sel-txt3: #9a9aa5;
-  --sel-accent: #7c74ff;
-  --sel-accent-text: #9a94ff;
-  --sel-accent-dim: rgb(124 116 255 / 0.16);
+  --sel-surface: #161b24;
+  --sel-elevated: #1d2432;
+  --sel-line: #252e3d;
+  --sel-txt: #edf1f7;
+  --sel-txt2: #b8c2d1;
+  --sel-txt3: #8b96a8;
+  --sel-accent: #529bff;
+  --sel-accent-text: #73b0ff;
+  --sel-accent-dim: rgb(82 155 255 / 0.16);
   box-shadow:
     0 14px 38px rgb(0 0 0 / 0.36),
     0 2px 6px rgb(0 0 0 / 0.18);
@@ -1572,7 +1572,7 @@
 .qa-btn-primary {
   background: var(--qa-accent-fill);
   color: #fff;
-  box-shadow: 0 2px 10px rgb(99 91 255 / 0.24);
+  box-shadow: 0 2px 10px rgb(22 119 255 / 0.24);
 }
 
 .qa-btn-primary:hover:not(:disabled) {

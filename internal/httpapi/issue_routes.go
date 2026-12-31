@@ -75,7 +75,7 @@ func (h issuesHandlers) issueRuns(c *gin.Context, issue domain.Issue) {
 			issueRuns = append(issueRuns, r)
 		}
 	}
-	c.JSON(200, runSummaries(issueRuns, locale.Request(c.Request)))
+	c.JSON(200, attachRunPreviews(h.repo, runSummaries(issueRuns, locale.Request(c.Request))))
 }
 
 // clarificationSubmission is the clarify panel's save payload: a draft

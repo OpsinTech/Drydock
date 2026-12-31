@@ -38,17 +38,17 @@ func TestPlatformSidebarTextContrast(t *testing.T) {
 		property string
 		want     string
 	}{
-		{".platform-sidebar", "--muted", "#3f3f46"},
-		{".platform-sidebar", "--muted-2", "#52525b"},
-		{".platform-sidebar", "--blue-soft", "#e8e8ea"},
-		{".platform-sidebar", "--text", "#18181b"},
-		{`html[data-theme="dark"] .platform-sidebar`, "--muted", "#d4d4d8"},
-		{`html[data-theme="dark"] .platform-sidebar`, "--muted-2", "#c4c4cc"},
-		{`html[data-theme="dark"] .platform-sidebar`, "--blue-soft", "#26262c"},
-		{".management-navigation > p", "color", "var(--muted-2)"},
+		{".platform-sidebar", "--muted", "#4e5969"},
+		{".platform-sidebar", "--muted-2", "#86909c"},
+		{".platform-sidebar", "--blue-soft", "#ebf3ff"},
+		{".platform-sidebar", "--text", "#1d2129"},
+		{`html[data-theme="dark"] .platform-sidebar`, "--muted", "#b8c2d1"},
+		{`html[data-theme="dark"] .platform-sidebar`, "--muted-2", "#8b96a8"},
+		{`html[data-theme="dark"] .platform-sidebar`, "--blue-soft", "#17253d"},
+		{".management-navigation > p", "color", "var(--text)"},
 		{".platform-sidebar .nav", "color", "var(--muted)"},
-		{"html[data-theme] .platform-sidebar .nav.active", "background", "var(--blue-soft)"},
-		{"html[data-theme] .platform-sidebar .nav.active", "color", "var(--text)"},
+		{"html[data-theme] .platform-sidebar .nav.active", "background", "var(--hui-accent, #1677ff)"},
+		{"html[data-theme] .platform-sidebar .nav.active", "color", "var(--hui-on-accent, #ffffff)"},
 		{"html[data-theme] .platform-sidebar .nav.active", "font-weight", "600"},
 	}
 	for _, c := range cases {
@@ -71,10 +71,10 @@ func TestChatbotSidebarTextContrast(t *testing.T) {
 		property string
 		want     string
 	}{
-		{".chat-shell .conversation-sidebar", "--muted", "#3f3f46"},
-		{".chat-shell .conversation-sidebar", "--navigation-secondary", "#52525b"},
-		{`[data-theme="dark"] .chat-shell .conversation-sidebar`, "--muted", "#d4d4d8"},
-		{`[data-theme="dark"] .chat-shell .conversation-sidebar`, "--navigation-secondary", "#c4c4cc"},
+		{".chat-shell .conversation-sidebar", "--muted", "#4e5969"},
+		{".chat-shell .conversation-sidebar", "--navigation-secondary", "#86909c"},
+		{`[data-theme="dark"] .chat-shell .conversation-sidebar`, "--muted", "#b8c2d1"},
+		{`[data-theme="dark"] .chat-shell .conversation-sidebar`, "--navigation-secondary", "#8b96a8"},
 		{".chat-shell .section-label", "color", "var(--muted)"},
 		{".chat-shell .sidebar-section-heading", "color", "var(--muted)"},
 		{".chat-shell .session-row.active .session-link", "font-weight", "600"},
@@ -91,7 +91,7 @@ func TestChatbotSidebarTextContrast(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := sidebarCSSBlock(t, string(ink), ".chat-shell .session-row.active")
-	if got := sidebarCSSValue(body, "background"); got != "#e8e8ea" {
-		t.Errorf(".chat-shell .session-row.active { background } = %q, want %q", got, "#e8e8ea")
+	if got := sidebarCSSValue(body, "background"); got != "#ebf3ff" {
+		t.Errorf(".chat-shell .session-row.active { background } = %q, want %q", got, "#ebf3ff")
 	}
 }

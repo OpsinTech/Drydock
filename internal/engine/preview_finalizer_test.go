@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"net/url"
 	"os"
 	"path"
@@ -120,6 +121,103 @@ func TestReadyPreviewReleasesWorkspaceCleanup(t *testing.T) {
 	}
 	if cleaned.WorkspaceCleanedAt.IsZero() {
 		t.Fatal("ready preview should release workspace cleanup")
+	}
+}
+
+func TestStaticPrototypeForRunSkipsForeignWorkspaceBind(t *testing.T) {
+	store, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.Close)
+	engine := New(store, runtime.NewManager(t.TempDir()))
+	enablePreview(t, engine, store)
+	run := domain.Run{
+		ID:            "foreign-proto-run",
+		Status:        "succeeded",
+		WorkspaceHost: "other-worker",
+		RuntimeNodeID: "other-worker",
+		WorkspaceRoot: "/other/workspaces",
+		Nodes:         map[string]*domain.NodeRun{},
+	}
+	if err := store.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	decoyDir := filepath.Join(engine.sandboxes.RunWorkspace(run.ID), "prototype")
+	if err := os.MkdirAll(decoyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(decoyDir, "index.html"), []byte("<html><body>decoy</body></html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, ok := engine.staticPrototypeForRun(run); ok {
+		t.Fatal("staticPrototypeForRun must skip foreign workspace bind")
+	}
+	found, err := engine.DetectAndArchiveStaticPreview(run.ID)
+	if found || !errors.Is(err, ErrStaticPreviewWorkspaceUnavailable) {
+		t.Fatalf("DetectAndArchiveStaticPreview = (%v, %v), want (false, %v)", found, err, ErrStaticPreviewWorkspaceUnavailable)
+	}
+	if _, hasPreview := store.PreviewByRun(run.ID); hasPreview {
+		t.Fatal("foreign workspace bind must not publish a local decoy preview")
+	}
+}
+
+func TestPreviewReconcileAndRecoverySkipForeignWorkspaceBind(t *testing.T) {
+	store, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.Close)
+	engine := New(store, runtime.NewManager(t.TempDir()))
+	svc := enablePreview(t, engine, store)
+	run := domain.Run{
+		ID:            "foreign-reconcile-run",
+		Status:        "succeeded",
+		WorkspaceHost: "other-worker",
+		RuntimeNodeID: "other-worker",
+		WorkspaceRoot: "/other/workspaces",
+		WorkflowSnapshot: domain.WorkflowDefinition{Preview: &domain.PreviewContract{
+			Enabled: true, Kind: "static", SourcePath: "dist", IndexFile: "index.html",
+		}},
+		Nodes: map[string]*domain.NodeRun{
+			domain.PreviewBuildNodeID: {NodeID: domain.PreviewBuildNodeID, Status: "succeeded"},
+		},
+	}
+	if err := store.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	decoyDir := filepath.Join(engine.sandboxes.RunWorkspace(run.ID), "dist")
+	if err := os.MkdirAll(decoyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(decoyDir, "index.html"), []byte("<html><body>decoy</body></html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	engine.recoverBuiltPreviewArchives()
+	engine.recoverMissingPreviewFinalizers()
+	if _, hasPreview := store.PreviewByRun(run.ID); hasPreview {
+		t.Fatal("foreign workspace bind must not create a preview during recovery")
+	}
+
+	now := time.Now().UTC()
+	pending := domain.RunPreview{
+		ID:         domain.PreviewID(run.ID),
+		RunID:      run.ID,
+		Kind:       domain.PreviewKindStatic,
+		Status:     domain.PreviewPending,
+		SourcePath: "dist",
+		EntryFile:  "index.html",
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+	if err := store.PutPreview(pending); err != nil {
+		t.Fatal(err)
+	}
+	svc.Reconcile()
+	got, ok := store.PreviewByRun(run.ID)
+	if !ok || got.Status != domain.PreviewPending {
+		t.Fatalf("foreign workspace bind preview after reconcile = %+v ok=%v, want pending", got, ok)
 	}
 }
 
@@ -560,9 +658,19 @@ func TestWaitingRunnerPreviewDoesNotSkipEmptyControlPlane(t *testing.T) {
 	if !ok || p.Status != domain.PreviewArchiving {
 		t.Fatalf("runner preview = %+v ok=%v", p, ok)
 	}
-	task, ok := store.RunnerTask("rt-preview-archive-" + run.ID)
-	if !ok || task.Status != domain.RunnerTaskQueued || task.Action != domain.RunnerTaskActionArchivePreview {
-		t.Fatalf("archive task = %+v ok=%v", task, ok)
+	var task domain.RunnerTask
+	active, err := store.ActiveRunnerTasksForRun(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, candidate := range active {
+		if candidate.Action == domain.RunnerTaskActionArchivePreview {
+			task = candidate
+			break
+		}
+	}
+	if task.ID == "" || task.Status != domain.RunnerTaskQueued || task.Action != domain.RunnerTaskActionArchivePreview {
+		t.Fatalf("archive task = %+v (active=%+v)", task, active)
 	}
 	if task.PreviewArchive == nil || task.PreviewArchive.SourcePath != build.SourcePath || task.PreviewArchive.WorkspaceRunID != "parent-preview" || task.Workspace != "runs/parent-preview/workspace" {
 		t.Fatalf("archive task did not use the build's source in the shared runner checkout: %+v", task)
@@ -601,5 +709,49 @@ func TestSkippedPreviewIsNotRevivedWhileWaiting(t *testing.T) {
 	p, _ := store.PreviewByRun(run.ID)
 	if p.Status != domain.PreviewSkipped {
 		t.Fatalf("recovery revived a skipped preview: %+v", p)
+	}
+}
+
+func TestDetectAndArchiveStaticPreview(t *testing.T) {
+	t.Parallel()
+	store, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.Close)
+	engine := New(store, runtime.NewManager(t.TempDir()))
+	enablePreview(t, engine, store)
+	run := domain.Run{ID: "run-detect-proto", Status: "succeeded", Nodes: map[string]*domain.NodeRun{}}
+	if err := store.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	detected, err := engine.DetectAndArchiveStaticPreview(run.ID)
+	if err != nil || detected {
+		t.Fatalf("detect without prototype = %v %v", detected, err)
+	}
+	workspace := engine.RunWorkspace(run.ID)
+	if err := os.MkdirAll(filepath.Join(workspace, "prototype"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "prototype", "index.html"), []byte("<html><body>detected</body></html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "prototype", "app.js"), []byte("console.log('p')"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	detected, err = engine.DetectAndArchiveStaticPreview(run.ID)
+	if err != nil || !detected {
+		t.Fatalf("detect with prototype = %v %v", detected, err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if p, ok := store.PreviewByRun(run.ID); ok && p.Status == domain.PreviewReady {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	p, ok := store.PreviewByRun(run.ID)
+	if !ok || p.Status != domain.PreviewReady || p.SourcePath != "prototype" || p.EntryFile != "index.html" {
+		t.Fatalf("unexpected detected preview: %+v ok=%v", p, ok)
 	}
 }

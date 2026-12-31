@@ -17,9 +17,9 @@ type AnalyticsFilter struct {
 	// 0 preserves legacy direct-repo behavior.
 	PersonalOwnerID int64 `json:"-"`
 	ProjectID       string
-	WorkflowID string
-	From       time.Time
-	To         time.Time
+	WorkflowID      string
+	From            time.Time
+	To              time.Time
 	// Scope "overview" skips delivery scans and detailed breakdowns. "dashboard"
 	// also includes compact delivery and intervention cohorts without write paths.
 	Scope string

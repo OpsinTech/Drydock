@@ -21,7 +21,7 @@ test('built-in project names and new role presets render in English before editi
     openAgentWizard();
   `);
   const options = [...app.document.querySelectorAll('#projectSwitcher option')];
-  assert.equal(options[0].textContent, 'LOOP · LoopForge demo project');
+  assert.equal(options[0].textContent, 'LOOP · Drydock demo project');
   assert.equal(options[1].textContent, 'QA · 交班项目');
   const grid = app.document.querySelector('#agentPresetHost');
   assert.doesNotMatch(grid.textContent, HAN);
@@ -519,7 +519,7 @@ test('English project cards and default LOOP options localize the built-in demo 
     return projectCardHTML(seed) + projectCardHTML(user) + projectDefaultSOPField(seed);
   })()`);
   const [demo, user] = panel.querySelectorAll('.pa-card');
-  assert.equal(demo.getAttribute('aria-label'), 'Open project LoopForge demo project');
+  assert.equal(demo.getAttribute('aria-label'), 'Open project Drydock demo project');
   assert.equal(user.querySelector('h3 [data-i18n-skip]').textContent, '新建项目');
   assert.equal(panel.querySelector('option:checked').textContent, 'Platform check · script & approval');
 });

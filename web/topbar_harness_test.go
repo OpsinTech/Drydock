@@ -46,20 +46,21 @@ func TestTopbarHarnessStylesheet(t *testing.T) {
 
 	compact := regexp.MustCompile(`\s+`).ReplaceAllString(body, " ")
 	for _, want := range []string{
+		"grid-column: 1 / -1; grid-row: 1;",
 		"background: color-mix(in srgb, var(--panel) 94%, transparent);",
 		"backdrop-filter: blur(22px);",
-		"height: 56px;",
-		".topbar .command-trigger { height: 34px !important;",
-		"border-radius: 9px !important;",
+		"height: 48px;",
+		".topbar .topbar-brand { display: inline-flex; align-items: center; gap: 9px;",
+		".topbar .topbar-brand-logo { display: block; flex: none; width: 28px; height: 28px; }",
 		".topbar .theme-toggle { box-sizing: border-box; width: 32px; height: 32px;",
 		"border: 0; border-radius: 6px; background: transparent;",
 		"--topbar-hover: color-mix(in srgb, var(--text) 5%, transparent);",
 		".topbar .theme-toggle:is(:hover, :focus-visible) { border-color: transparent; background: var(--topbar-hover); color: var(--text); }",
 		".topbar .theme-toggle b { display: none; }",
-		".topbar :is(.button, .icon-button, .theme-toggle, .command-trigger, .ai-launch):hover { box-shadow: none !important; }",
+		".topbar :is(.button, .icon-button, .theme-toggle, .ai-launch):hover { box-shadow: none !important; }",
 		".topbar .hui-select-native { display: none !important; }",
 		".topbar .hui-select-trigger[aria-expanded=\"true\"] .hui-select-chevron { transform: rotate(180deg); }",
-		".topbar .hui-select-trigger.is-filtered:not([aria-expanded=\"true\"]) { border-color: var(--line); background: var(--bg-soft); color: var(--text); }",
+		".topbar .hui-select-trigger.is-filtered:not([aria-expanded=\"true\"]) { border-color: color-mix(in srgb, var(--topbar-accent) 28%, var(--line)); background: color-mix(in srgb, var(--topbar-accent) 6%, var(--panel)); color: var(--text); }",
 		"@media (max-width: 1000px)",
 		"@media (max-width: 760px)",
 		"@media (prefers-reduced-motion: reduce)",
@@ -67,6 +68,15 @@ func TestTopbarHarnessStylesheet(t *testing.T) {
 		if !strings.Contains(compact, want) {
 			t.Fatalf("topbar-harness.css is missing %q", want)
 		}
+	}
+	// The topbar is now a full-bleed brand bar: no search entry, no language toggle.
+	for _, gone := range []string{`id="commandPaletteTrigger"`, `id="langToggle"`} {
+		if strings.Contains(html, gone) {
+			t.Fatalf("index.html must not keep the removed topbar control %s", gone)
+		}
+	}
+	if !strings.Contains(html, `id="topbarBrand"`) {
+		t.Fatal(`index.html must carry the brand block id="topbarBrand"`)
 	}
 	// No theme-switch animation was requested for the theme button.
 	if strings.Contains(body, "view-transition") || regexp.MustCompile(`\.theme-toggle[^{]*\{[^}]*(?:animation|transform):\s*(?:[^n\s;]|n[^o])`).MatchString(body) {

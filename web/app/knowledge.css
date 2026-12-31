@@ -4,7 +4,7 @@
  */
 
 #knowledgeView.page-view.active {
-  background: var(--hui-surface);
+  background: var(--hui-canvas);
 }
 
 #knowledgeView .harness-icon,
@@ -178,7 +178,7 @@
 /* ---------- 通用面板 & 状态面板 ---------- */
 #knowledgeView .kb-panel {
   border: 1px solid var(--hui-border);
-  border-radius: 14px;
+  border-radius: 10px;
   background: var(--hui-surface);
   box-shadow: var(--hui-panel-shadow);
   overflow: hidden;

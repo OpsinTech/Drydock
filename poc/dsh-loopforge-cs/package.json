@@ -1,0 +1,29 @@
+{
+  "name": "@team/loopforge-dsh-cs",
+  "version": "0.1.0",
+  "description": "DeepSeek Harness client plugin (plus CLI and stdio MCP) for a LoopForge server",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./sdk": "./src/sdk.mjs"
+  },
+  "bin": {
+    "lf-cs": "./bin/lf-cs.mjs",
+    "lf-cs-mcp": "./bin/lf-cs-mcp.mjs"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  },
+  "files": ["index.js", "cordis.patch.yml", "src", "bin", "README.md"],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "MIT"
+}

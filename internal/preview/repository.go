@@ -13,8 +13,13 @@ import (
 type Repository interface {
 	BlobRepository
 	PutPreview(p domain.RunPreview) error
+	CASPreviewIfStatus(p domain.RunPreview, expectedStatuses ...string) (bool, error)
 	ClaimPreviewArchive(id string, now, until time.Time) (domain.RunPreview, bool, error)
 	MarkPreviewReadyIfArchiving(p domain.RunPreview) (bool, error)
+	MarkPreviewReadyIfArchivingWithToken(p domain.RunPreview, expectedTokenHash string) (bool, error)
+	RestorePreviewIfOpen(id string, restored domain.RunPreview, now time.Time) (bool, error)
+	SetPreviewArchivingStorageKey(id, storageKey string) error
+	SetPreviewArchivingStorageKeyIfToken(id, storageKey, expectedTokenHash string) (bool, error)
 	FailPreviewIfOpen(id, errText string, now time.Time) (bool, error)
 	Preview(id string) (domain.RunPreview, bool)
 	PreviewByRun(runID string) (domain.RunPreview, bool)
@@ -30,7 +35,11 @@ type Repository interface {
 	RevokePreviewSession(id string, now time.Time) error
 	TouchPreviewSession(id string, expiresAt, accessedAt time.Time) error
 	DeletePreview(id string) error
+	DeletePreviewAtomic(id string) (oldKey, replacedKey string, ok bool, err error)
+	ExpireReadyPreview(id string, now time.Time) (oldKey, replacedKey string, ok bool, err error)
+	SkipPreviewIfOpen(p domain.RunPreview) (oldKey, replacedKey string, ok bool, err error)
 	CountReadyStorageKey(key string) (int64, error)
+	DeletePreviewBlobIfUnreferenced(storageKey, sha256Hex string) (bool, error)
 	Run(id string) (domain.Run, bool)
 }
 

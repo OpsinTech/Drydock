@@ -2,7 +2,7 @@
  * （MIT，见 harness-ui-LICENSE.txt）。令牌、按钮与 ⋯ 菜单来自 app/harness-ui.css，
  * 外层 1200px 居中容器由其设置区规则统一提供。Every rule stays inside #assetsView.
  */
-#assetsView.page-view.active { background: var(--hui-surface); }
+#assetsView.page-view.active { background: var(--hui-canvas); }
 #assetsView [hidden] { display: none !important; }
 #assetsView .harness-icon { flex: none; }
 #assetsView > .asset-list-pane,
@@ -215,7 +215,7 @@
 #assetsView .asset-back { flex: none; margin-top: 1px; border-color: var(--hui-border); background: var(--hui-surface); color: var(--hui-muted); }
 #assetsView .asset-back:hover { border-color: var(--hui-border-strong); background: var(--hui-soft); color: var(--hui-text); }
 #assetsView .asset-dtitle-text { min-width: 0; }
-#assetsView .asset-dtitle h1 { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0; color: var(--hui-text); font: 600 22px/1.3 var(--hui-sans); letter-spacing: -.015em; }
+#assetsView .asset-dtitle h1 { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0; color: var(--hui-text); font: 600 20px/1.3 var(--hui-sans); letter-spacing: -.015em; }
 #assetsView .asset-dname { min-width: 0; overflow-wrap: anywhere; }
 #assetsView .asset-dtitle p { margin: 4px 0 0; color: var(--hui-secondary); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 #assetsView .asset-badge {
@@ -248,7 +248,7 @@
 
 /* ---------- Detail: body ---------- */
 #assetsView .asset-dbody { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 20px; align-items: start; margin: 0; padding: 0; border: 0; background: none; box-shadow: none; }
-#assetsView .asset-panel { min-width: 0; overflow: hidden; border: 1px solid var(--hui-border); border-radius: 14px; background: var(--hui-surface); box-shadow: var(--hui-panel-shadow); }
+#assetsView .asset-panel { min-width: 0; overflow: hidden; border: 1px solid var(--hui-border); border-radius: 10px; background: var(--hui-surface); box-shadow: var(--hui-panel-shadow); }
 #assetsView .asset-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 50px; padding: 8px 18px; border-bottom: 1px solid var(--hui-border); }
 #assetsView .asset-panel-hint { min-width: 0; overflow: hidden; color: var(--hui-tertiary); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 #assetsView .asset-panel-hint .chip { padding: 0; border: 0; background: none; color: var(--hui-tertiary); font: 400 12px/1 var(--hui-sans); }
@@ -336,7 +336,7 @@
 
 /* ---------- Detail: aside ---------- */
 #assetsView .asset-aside { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
-#assetsView .asset-side-card { box-sizing: border-box; padding: 16px 18px 18px; border: 1px solid var(--hui-border); border-radius: 14px; background: var(--hui-surface); box-shadow: var(--hui-panel-shadow); }
+#assetsView .asset-side-card { box-sizing: border-box; padding: 16px 18px 18px; border: 1px solid var(--hui-border); border-radius: 10px; background: var(--hui-surface); box-shadow: var(--hui-panel-shadow); }
 #assetsView .asset-side-card h4 { display: flex; align-items: center; gap: 6px; margin: 0 0 12px; padding-bottom: 10px; border-bottom: 1px solid var(--hui-border-soft); color: var(--hui-text); font: 600 13.5px/1.4 var(--hui-sans); }
 #assetsView .asset-side-count { color: var(--hui-tertiary); font-size: 12px; font-weight: 400; }
 #assetsView .asset-field-label,
@@ -470,7 +470,7 @@
 #assetsView .skillhub-layer { width: 0; height: 0; margin: 0; padding: 0; }
 #assetsView .skillhub-scrim { position: fixed; inset: 0; z-index: 4000; background: var(--hui-scrim); opacity: 0; pointer-events: none; transition: opacity .24s ease; }
 #assetsView .skillhub-scrim.is-open { opacity: 1; pointer-events: auto; }
-#assetsView .skillhub-drawer { position: fixed; z-index: 4001; top: 8px; right: 8px; bottom: 8px; box-sizing: border-box; width: min(720px, calc(100vw - 16px)); max-width: none; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--hui-border); border-radius: 14px; background: var(--hui-surface); box-shadow: var(--hui-popover-shadow); visibility: hidden; transform: translateX(calc(100% + 16px)); transition: transform .4s var(--hui-ease-flow), visibility 0s linear .4s; }
+#assetsView .skillhub-drawer { position: fixed; z-index: 4001; top: 8px; right: 8px; bottom: 8px; box-sizing: border-box; width: min(720px, calc(100vw - 16px)); max-width: none; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--hui-border); border-radius: 10px; background: var(--hui-surface); box-shadow: var(--hui-popover-shadow); visibility: hidden; transform: translateX(calc(100% + 16px)); transition: transform .4s var(--hui-ease-flow), visibility 0s linear .4s; }
 #assetsView .skillhub-drawer.is-open { visibility: visible; transform: none; transition: transform .4s var(--hui-ease-flow), visibility 0s; }
 #assetsView .skillhub-dhead { padding: 20px 20px 14px 24px; }
 #assetsView .skillhub-drow { display: flex; align-items: flex-start; gap: 14px; }
@@ -494,7 +494,7 @@
 #assetsView .asset-pane-tabs.skillhub-dtabs:not([data-sliding-tabs]) > button.active { background: var(--hui-surface) !important; box-shadow: var(--hui-ind-shadow) !important; }
 #assetsView .skillhub-dtabs .sliding-tab-count { font-size: 12px; opacity: .65; font-variant-numeric: tabular-nums; }
 #assetsView .skillhub-dbody { flex: 1; min-height: 0; overflow: auto; padding: 18px 24px 28px; }
-#assetsView .skillhub-panel { border: 1px solid var(--hui-border); border-radius: 14px; background: var(--hui-surface); box-shadow: var(--hui-panel-shadow); }
+#assetsView .skillhub-panel { border: 1px solid var(--hui-border); border-radius: 10px; background: var(--hui-surface); box-shadow: var(--hui-panel-shadow); }
 #assetsView .skillhub-sec { margin-bottom: 18px; }
 #assetsView .skillhub-sec-title { display: flex; align-items: center; gap: 7px; margin: 0 0 10px; color: var(--hui-text); font: 500 13px/1.4 var(--hui-sans); }
 #assetsView .skillhub-sec-title > span { margin-left: auto; color: var(--hui-tertiary); font-size: 12px; font-weight: 400; }
@@ -591,7 +591,7 @@
 
 /* ---------- SkillHub install / update dialog ---------- */
 #assetsView .skillhub-modal { position: fixed; inset: 0; z-index: 4050; display: grid; place-items: center; max-width: none; background: var(--hui-scrim); }
-#assetsView .skillhub-mcard { box-sizing: border-box; width: min(460px, 92vw); max-height: calc(100vh - 32px); overflow: auto; padding: 22px 24px 20px; border: 1px solid var(--hui-border); border-radius: 14px; background: var(--hui-surface); box-shadow: var(--hui-popover-shadow); animation: skillhubModalIn .32s var(--hui-ease-flow); }
+#assetsView .skillhub-mcard { box-sizing: border-box; width: min(460px, 92vw); max-height: calc(100vh - 32px); overflow: auto; padding: 22px 24px 20px; border: 1px solid var(--hui-border); border-radius: 10px; background: var(--hui-surface); box-shadow: var(--hui-popover-shadow); animation: skillhubModalIn .32s var(--hui-ease-flow); }
 @keyframes skillhubModalIn { from { opacity: 0; transform: translateY(6px) scale(.985); } to { opacity: 1; transform: none; } }
 #assetsView .skillhub-mcard h3 { margin: 0; color: var(--hui-text); font: 600 16px/1.35 var(--hui-sans); }
 #assetsView .skillhub-msub { margin: 4px 0 18px; color: var(--hui-secondary); font-size: 12.5px; line-height: 1.6; }

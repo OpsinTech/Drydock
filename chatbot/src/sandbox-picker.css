@@ -39,7 +39,7 @@
   cursor: not-allowed;
 }
 .sandbox-picker:focus-visible {
-  outline: 2px solid var(--focus, #5273dc);
+  outline: 2px solid var(--focus, #1677ff);
   outline-offset: 1px;
 }
 .sandbox-context .sandbox-picker:hover,

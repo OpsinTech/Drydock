@@ -38,6 +38,10 @@ const (
 	devServerPathPrefix   = "/devpreview/"
 	devServerTimeout      = 90 * time.Second
 	devServerRequestLimit = 8 << 20
+	// Untrusted workspace/dev-server pages share the platform origin, so they
+	// must run in an opaque sandbox (no allow-same-origin) with no platform
+	// script or network privileges beyond their own document.
+	devServerCSP = "sandbox allow-scripts allow-forms allow-modals allow-downloads; frame-ancestors 'self'; object-src 'none'; base-uri 'self'"
 )
 
 var devServerRunIDPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
@@ -117,6 +121,11 @@ func devServerStrayTarget(r *http.Request) (string, bool) {
 	}
 	switch r.Header.Get("Sec-Fetch-Site") {
 	case "same-origin":
+	case "cross-site":
+		origin := r.Header.Get("Origin")
+		if !strings.EqualFold(ref.Host, r.Host) || (origin != "" && origin != "null") {
+			return "", false
+		}
 	case "":
 		// Plain-HTTP deployments get no fetch metadata; compare hosts.
 		if !strings.EqualFold(ref.Host, r.Host) {
@@ -392,6 +401,7 @@ func writeDevServerResponse(c *gin.Context, res *domain.BrowserHTTPResponse, pre
 	// Root-path requests find their way back by Referer.
 	header.Set("Referrer-Policy", "same-origin")
 	header.Set("X-Content-Type-Options", "nosniff")
+	header.Set("Content-Security-Policy", devServerCSP)
 	body := res.Body
 	if header.Get("Content-Encoding") == "" {
 		mediaType := strings.ToLower(strings.TrimSpace(strings.Split(header.Get("Content-Type"), ";")[0]))
@@ -470,6 +480,7 @@ func devServerErrorMessage(lang locale.Language, message string, status int) str
 func devServerFail(c *gin.Context, status int, message string, retry bool) {
 	lang := locale.Request(c.Request)
 	message = devServerErrorMessage(lang, message, status)
+	c.Header("Content-Security-Policy", devServerCSP)
 	c.Header("Content-Language", lang.Text("zh-CN", "en"))
 	c.Header("Cache-Control", "no-store")
 	if !devServerNavigation(c.Request) {
@@ -545,6 +556,7 @@ func (h *browserHandlers) serveDevFile(c *gin.Context, runID, file string) {
 	header.Set("Cache-Control", "no-cache")
 	header.Set("Referrer-Policy", "same-origin")
 	header.Set("X-Content-Type-Options", "nosniff")
+	header.Set("Content-Security-Policy", devServerCSP)
 	status := res.Status
 	if status < 100 || status > 999 {
 		status = http.StatusBadGateway

@@ -58,7 +58,7 @@ func (e *Engine) saveConversationWorkspace(ctx context.Context, run domain.Run, 
 			if previous != nil {
 				return e.reuseWorkspaceCheckpoint(ctx, run.ID, token, previous)
 			}
-			if run.WorkspaceHost != "" {
+			if run.EffectiveRuntimeNodeID() != "" {
 				return err
 			}
 			if meta, _ := e.repo.WorkspaceCheckpoint(run.ID); idleSOPStatus(run) && meta.SavedAt != nil {

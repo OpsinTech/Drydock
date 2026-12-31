@@ -12,27 +12,27 @@
     "Microsoft YaHei UI",
     "Microsoft YaHei",
     sans-serif;
-  color: #191c1f;
-  background: #fff;
+  color: #1d2129;
+  background: #ffffff;
   font-size: 14px;
   font-synthesis: weight;
   --chat-font-size: 14px;
   --chat-font-weight: 400;
   --chat-line-height: 1.65;
   --chat-column-width: 832px;
-  --surface: #fff;
-  --subtle: #f8f8f8;
-  --hover: #f0f0f0;
-  --selected: #eee;
-  --text: #191c1f;
-  --user-message-bg: #e8f3fe;
-  --user-message-text: #0c264a;
-  --muted: #8d8d91;
-  --line: #ededee;
-  --shadow: 0 5px 20px #00000009, 0 2px 4px #00000003;
-  --accent: #191c1f;
-  --on-accent: white;
-  --error: #b42318;
+  --surface: #ffffff;
+  --subtle: #f4f6fa;
+  --hover: #f2f5fa;
+  --selected: #ebf3ff;
+  --text: #1d2129;
+  --user-message-bg: #ebf3ff;
+  --user-message-text: #0f3a7d;
+  --muted: #86909c;
+  --line: #e5eaf2;
+  --shadow: 0 4px 16px rgba(15, 23, 42, .05), 0 1px 3px rgba(15, 23, 42, .03);
+  --accent: #1677ff;
+  --on-accent: #ffffff;
+  --error: #f53f3f;
   --sidebar-width: 275px;
   --panel-width: 480px;
 }
@@ -266,7 +266,7 @@ small {
   transition: transform 200ms cubic-bezier(0.3, 1.4, 0.5, 1);
 }
 .conversation-status[data-conversation-status="running"] {
-  color: #5273dc;
+  color: #1677ff;
 }
 .conversation-status[data-conversation-status="failed"] {
   color: #ce4444;
@@ -275,7 +275,7 @@ small {
   color: #b87819;
 }
 [data-theme="dark"] .conversation-status[data-conversation-status="running"] {
-  color: #9cafff;
+  color: #529bff;
 }
 [data-theme="dark"] .conversation-status[data-conversation-status="failed"] {
   color: #f38989;
@@ -285,10 +285,10 @@ small {
 }
 /* Waiting for the speaker to approve an external write: amber, and still. */
 .conversation-status[data-conversation-status="waiting_approval"] {
-  color: #b7791f;
+  color: #ff7d00;
 }
 [data-theme="dark"] .conversation-status[data-conversation-status="waiting_approval"] {
-  color: #f2c46d;
+  color: #ff9a2e;
 }
 .conversation-status[data-conversation-status="running"] .conversation-status-dot {
   opacity: 1;
@@ -408,7 +408,7 @@ small {
   color: var(--text);
 }
 .conversation-project:focus-visible {
-  outline: 2px solid var(--focus, #5273dc);
+  outline: 2px solid var(--focus, #1677ff);
   outline-offset: 1px;
 }
 .header-actions {
@@ -674,7 +674,7 @@ small {
   width: 100%;
   max-width: var(--chat-column-width);
   margin: auto;
-  padding: 42px 24px 50px;
+  padding: 24px 24px 36px;
 }
 .message-history-more {
   display: block;
@@ -693,15 +693,15 @@ small {
 }
 .message {
   position: relative;
-  margin: 0 0 35px;
-  line-height: 1.75;
+  margin: 0 0 24px;
+  line-height: 1.7;
 }
 .message.user {
   text-align: right;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  margin-bottom: 40px;
+  margin-bottom: 26px;
 }
 .message-body {
   max-width: 100%;
@@ -709,10 +709,10 @@ small {
 }
 .user-bubble {
   display: inline-block;
-  max-width: 100%;
+  max-width: min(82%, 100%);
   background: var(--user-message-bg);
-  border-radius: 20px;
-  padding: 8px 16px;
+  border-radius: 14px 14px 4px 14px;
+  padding: 9px 14px;
   text-align: left;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -1339,7 +1339,7 @@ small {
 }
 .composer-region {
   flex-shrink: 0;
-  padding: 0 24px 7px;
+  padding: 0 24px 10px;
 }
 .composer-column {
   max-width: calc(var(--chat-column-width) - 48px);
@@ -1349,7 +1349,7 @@ small {
 .composer {
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 18px;
+  border-radius: 14px;
   box-shadow:
     0 7px 24px #00000005,
     0 2px 5px #00000003;
@@ -2249,7 +2249,7 @@ small {
 .select-menu mark {
   padding: 0;
   border-radius: 2px;
-  background: color-mix(in srgb, #7b61ff 22%, transparent);
+  background: color-mix(in srgb, var(--hui-accent, #1677ff) 22%, transparent);
   color: inherit;
 }
 .menu-separator {
@@ -2326,8 +2326,8 @@ small {
     box-shadow 160ms ease;
 }
 .dialog-search:focus-within {
-  border-color: var(--hui-accent, #7b61ff);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--hui-accent, #7b61ff) 14%, transparent);
+  border-color: var(--hui-accent, #1677ff);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--hui-accent, #1677ff) 14%, transparent);
 }
 .dialog-search input {
   border: 0;
@@ -2793,21 +2793,21 @@ a.project-entry {
 }
 [data-theme="dark"] {
   color-scheme: dark;
-  --surface: #191919;
-  --subtle: #222;
-  --hover: #2b2b2b;
-  --selected: #333;
-  --text: #e7e7e8;
-  --user-message-bg: #20364f;
-  --user-message-text: #dcecff;
-  --muted: #929298;
-  --line: #303030;
-  --accent: #e0e0e0;
-  --on-accent: #222;
-  --shadow: 0 7px 25px #0005;
-  --error: #f28c7e;
-  background: #191919;
-  color: #e7e7e8;
+  --surface: #161b24;
+  --subtle: #1d2432;
+  --hover: #252e3d;
+  --selected: #17253d;
+  --text: #edf1f7;
+  --user-message-bg: #17253d;
+  --user-message-text: #d6e9ff;
+  --muted: #8b96a8;
+  --line: #252e3d;
+  --accent: #529bff;
+  --on-accent: #0b1220;
+  --shadow: 0 7px 25px rgba(0, 0, 0, .45);
+  --error: #f76560;
+  background: #0f131a;
+  color: #edf1f7;
 }
 [data-theme="dark"] .sidebar-footer > .icon-button:first-child {
   background: #383838;
@@ -3051,9 +3051,9 @@ a.project-entry {
   height: 16px;
   padding: 0 4px;
   border-radius: 999px;
-  border: 1px solid #d7d0fa;
-  background: #f2eeff;
-  color: #5b43d6;
+  border: 1px solid #c6ddff;
+  background: #ebf3ff;
+  color: #1677ff;
   font-size: 10px;
   font-weight: 600;
   line-height: 1;
@@ -3062,8 +3062,8 @@ a.project-entry {
   transition: background-color 0.15s, border-color 0.15s;
 }
 button.knowledge-cite-sup:hover {
-  background: #e7dfff;
-  border-color: #b7a8f6;
+  background: #d9e9ff;
+  border-color: #91c2ff;
 }
 .knowledge-cite-sup.is-streaming,
 .knowledge-cite-sup.is-unresolved {
@@ -3159,18 +3159,18 @@ button.knowledge-cite-sup:hover {
   transition: border-color 0.2s, background-color 0.2s;
 }
 .knowledge-doc-row.is-used-row {
-  border-color: #dcd5fa;
-  background: #faf8ff;
+  border-color: #c6ddff;
+  background: #f4f8ff;
 }
 .knowledge-doc-row.is-highlighted {
-  border-color: #7b61ff;
-  background: #f0edff;
+  border-color: var(--hui-accent, #1677ff);
+  background: #ebf3ff;
 }
 .knowledge-doc-index {
   flex-shrink: 0;
   font-size: 11px;
   font-weight: 700;
-  color: #5b43d6;
+  color: #1677ff;
   font-variant-numeric: tabular-nums;
 }
 .knowledge-doc-main {
@@ -3229,24 +3229,24 @@ button.knowledge-cite-sup:hover {
   border-top: 1px dashed var(--line);
 }
 [data-theme="dark"] .knowledge-cite-sup {
-  border-color: #463a77;
-  background: #242033;
-  color: #c2b2ff;
+  border-color: #27416b;
+  background: #17253d;
+  color: #85b8ff;
 }
 [data-theme="dark"] button.knowledge-cite-sup:hover {
-  background: #2f2945;
-  border-color: #6b58b8;
+  background: #1f3354;
+  border-color: #3c64a3;
 }
 [data-theme="dark"] .knowledge-doc-row.is-used-row {
-  border-color: #37314e;
-  background: #1d1b27;
+  border-color: #24344d;
+  background: #141d2b;
 }
 [data-theme="dark"] .knowledge-doc-row.is-highlighted {
-  border-color: #a08aff;
-  background: #28233a;
+  border-color: var(--hui-accent, #529bff);
+  background: #1b2b45;
 }
 [data-theme="dark"] .knowledge-doc-index {
-  color: #b8a5ff;
+  color: #85b8ff;
 }
 [data-theme="dark"] .knowledge-doc-tag.is-used {
   background: #172e24;
@@ -4360,11 +4360,16 @@ a.draft-title {
   display: flex;
   justify-content: flex-end;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   color: var(--muted);
-  font-size: 12px;
-  line-height: 20px;
-  margin-bottom: 5px;
+  font-size: 11.5px;
+  line-height: 18px;
+  margin-bottom: 4px;
+}
+.message-author .human-avatar {
+  width: 16px;
+  height: 16px;
+  font-size: 9px;
 }
 .conversation-people {
   position: relative;
@@ -4436,12 +4441,12 @@ a.draft-title {
 }
 .project-picker.is-unset {
   padding: 0 8px;
-  border: 1px dashed var(--home-blue, #5273dc);
-  background: color-mix(in srgb, var(--home-blue, #5273dc) 8%, transparent);
+  border: 1px dashed var(--home-blue, #1677ff);
+  background: color-mix(in srgb, var(--home-blue, #1677ff) 8%, transparent);
 }
 .project-picker.is-unset span,
 .project-picker.is-unset svg {
-  color: var(--home-blue, #5273dc);
+  color: var(--home-blue, #1677ff);
 }
 /* The knowledge picker is a sibling of the project/environment breadcrumbs,
    so it reads with the same weight and label colour. */
@@ -4629,7 +4634,7 @@ a.draft-title {
   outline-offset: -2px;
 }
 .issue-options > button.is-selected {
-  border-color: color-mix(in srgb, var(--hui-accent, #7b61ff) 24%, transparent);
+  border-color: color-mix(in srgb, var(--hui-accent, #1677ff) 24%, transparent);
   background: var(--hui-accent-soft, var(--selected));
 }
 .issue-option-icon {
@@ -4643,7 +4648,7 @@ a.draft-title {
   color: var(--hui-muted, var(--muted));
 }
 .issue-options > button.is-selected .issue-option-icon {
-  background: color-mix(in srgb, var(--hui-accent, #7b61ff) 14%, var(--hui-surface, var(--surface)));
+  background: color-mix(in srgb, var(--hui-accent, #1677ff) 14%, var(--hui-surface, var(--surface)));
   color: var(--hui-accent, var(--text));
 }
 .issue-options > button > span:nth-child(2) {
@@ -4675,7 +4680,7 @@ a.draft-title {
   height: 22px;
   padding: 0 8px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--hui-accent, #7b61ff) 14%, var(--hui-surface, var(--surface)));
+  background: color-mix(in srgb, var(--hui-accent, #1677ff) 14%, var(--hui-surface, var(--surface)));
   color: var(--hui-accent, var(--text));
   font-size: 11px;
   font-weight: 500;

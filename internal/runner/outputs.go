@@ -127,6 +127,15 @@ func collectTaskOutputs(workspace string, inv *domain.RunnerInvocation, baseline
 	out.Patches = collectPatchInventories(workspace, patchInventoryDirs(inv))
 	frontend, evidence := domain.DetectFrontendProject(workspace)
 	out.Facts = &domain.RunnerWorkspaceFacts{Frontend: frontend, FrontendEvidence: evidence}
+	// A repository-sites preview build renders its own multi-site archive; a
+	// hand-written prototype search would fight with it.
+	if inv.RepositoryPreview == nil {
+		if proto, ok := domain.DetectStaticHTMLPrototype(workspace, inv.OutputFiles, invocationRepositoryContexts(inv)); ok {
+			out.Facts.StaticPreviewSource = proto.SourcePath
+			out.Facts.StaticPreviewIndex = proto.IndexFile
+			out.Facts.StaticPreviewFingerprint = proto.Fingerprint
+		}
+	}
 	return out
 }
 

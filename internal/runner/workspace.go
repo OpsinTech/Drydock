@@ -382,6 +382,35 @@ func (d *Daemon) readRunnerWorkspace(ctx context.Context, request domain.RunnerW
 		}
 		return runnerWorkspacePayload(map[string]any{"id": strings.TrimSpace(request.Ref), "files": files})
 	case domain.RunnerWorkspaceOperationDiff:
+		if strings.TrimSpace(request.Scope) == "branch" {
+			diff, truncated, readErr := runnerReadWorkspaceBranchDiff(ctx, root, request.Repositories, request.Path)
+			if readErr != nil {
+				return runnerWorkspaceError(readErr)
+			}
+			hasBase := false
+			for _, repository := range runnerWorkspaceRepositoryRoots(root, request.Repositories) {
+				if repository.baseBranch != "" {
+					hasBase = true
+					break
+				}
+			}
+			payload := map[string]any{"diff": diff, "truncated": truncated, "scope": "branch", "hasBranchDiff": hasBase}
+			if strings.TrimSpace(request.Path) == "" {
+				return runnerWorkspacePayload(payload)
+			}
+			original, originalTruncated, readErr := runnerReadWorkspaceBranchBaseFile(ctx, root, request.Repositories, request.Path)
+			if readErr != nil {
+				return runnerWorkspaceError(readErr)
+			}
+			modified, _, readErr := runnerReadWorkspaceFile(root, request.Path)
+			if readErr != nil && !(os.IsNotExist(readErr) && (diff != "" || original != "")) {
+				return runnerWorkspaceError(readErr)
+			}
+			payload["original"] = original
+			payload["modified"] = modified
+			payload["truncated"] = truncated || originalTruncated
+			return runnerWorkspacePayload(payload)
+		}
 		diff, truncated, readErr := runnerReadWorkspaceDiff(ctx, root, request.Repositories, request.Path)
 		if readErr != nil {
 			return runnerWorkspaceError(readErr)
@@ -389,12 +418,12 @@ func (d *Daemon) readRunnerWorkspace(ctx context.Context, request domain.RunnerW
 		if strings.TrimSpace(request.Path) == "" {
 			return runnerWorkspacePayload(map[string]any{"diff": diff, "truncated": truncated})
 		}
-		original, originalTruncated, readErr := runnerReadWorkspaceBaseFile(ctx, root, request.Repositories, request.Path)
+		original, originalTruncated, readErr := runnerReadWorkspaceBaseFileLogical(ctx, root, request.Repositories, request.Path)
 		if readErr != nil {
 			return runnerWorkspaceError(readErr)
 		}
 		modified, _, readErr := runnerReadWorkspaceFile(root, request.Path)
-		if readErr != nil {
+		if readErr != nil && !(os.IsNotExist(readErr) && (diff != "" || original != "")) {
 			return runnerWorkspaceError(readErr)
 		}
 		return runnerWorkspacePayload(map[string]any{"diff": diff, "original": original, "modified": modified, "truncated": truncated || originalTruncated})
@@ -484,14 +513,14 @@ func runnerWorkspaceError(err error) domain.RunnerWorkspaceResponse {
 
 func runnerResolveWorkspacePath(root, raw string, wantDir bool) (string, string, error) {
 	raw = strings.TrimSpace(raw)
-	if strings.ContainsRune(raw, '\x00') || filepath.IsAbs(raw) {
+	if strings.ContainsRune(raw, '\x00') || filepath.IsAbs(raw) || strings.HasPrefix(raw, ":") {
 		return "", "", fmt.Errorf("invalid workspace path")
 	}
 	rel := filepath.Clean(filepath.FromSlash(raw))
 	if rel == "." {
 		rel = ""
 	}
-	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || runnerWorkspacePathSensitive(filepath.ToSlash(rel)) {
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || strings.HasPrefix(rel, ":") || runnerWorkspacePathSensitive(filepath.ToSlash(rel)) {
 		return "", "", fmt.Errorf("workspace path is not accessible")
 	}
 	target := filepath.Join(root, rel)
@@ -695,7 +724,7 @@ func runnerSearchWorkspace(ctx context.Context, root, query string) ([]runnerWor
 	return results, truncated, nil
 }
 
-type runnerRepositoryRoot struct{ path, label string }
+type runnerRepositoryRoot struct{ path, label, baseBranch string }
 
 func runnerGitRepositoryName(label string) string {
 	label = strings.TrimSpace(label)
@@ -743,7 +772,11 @@ func runnerWorkspaceRepositoryRoots(root string, repositories []domain.Repositor
 		if dir == ".." || strings.HasPrefix(dir, ".."+string(filepath.Separator)) {
 			continue
 		}
-		result = append(result, runnerRepositoryRoot{path: filepath.Join(root, dir), label: filepath.ToSlash(dir)})
+		baseBranch := strings.TrimSpace(repository.BaseBranch)
+		if baseBranch == "" {
+			baseBranch = strings.TrimSpace(repository.DefaultBranch)
+		}
+		result = append(result, runnerRepositoryRoot{path: filepath.Join(root, dir), label: filepath.ToSlash(dir), baseBranch: baseBranch})
 	}
 	return result
 }
@@ -783,9 +816,11 @@ func runnerCollectWorkspaceChanges(ctx context.Context, root string, repositorie
 func runnerReadWorkspaceDiff(ctx context.Context, root string, repositories []domain.RepositoryContext, raw string) (string, bool, error) {
 	raw = strings.TrimSpace(raw)
 	if raw != "" {
-		if _, _, err := runnerResolveWorkspacePath(root, raw, false); err != nil {
+		logical, err := runnerWorkspaceLogicalPath(raw)
+		if err != nil {
 			return "", false, err
 		}
+		raw = logical
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -804,7 +839,12 @@ func runnerReadWorkspaceDiff(ctx context.Context, root string, repositories []do
 		}
 		// Browsing must never take .git/index.lock: a concurrent preparation
 		// or commit would otherwise fail with "index.lock: File exists".
-		args := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color", "HEAD", "--"}
+		label := strings.Trim(repository.label, "/")
+		args := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color"}
+		if label != "" {
+			args = append(args, "--src-prefix=a/"+label+"/", "--dst-prefix=b/"+label+"/")
+		}
+		args = append(args, "HEAD", "--")
 		if rel != "" {
 			args = append(args, filepath.FromSlash(rel))
 		}
@@ -812,7 +852,7 @@ func runnerReadWorkspaceDiff(ctx context.Context, root string, repositories []do
 		if err != nil {
 			return "", false, fmt.Errorf("read git diff: %w", err)
 		}
-		combined.Write(out)
+		combined.Write(runnerFilterSensitiveUnifiedDiff(out, repository.label))
 		if combined.Len() > runnerWorkspaceFileLimit {
 			return combined.String()[:runnerWorkspaceFileLimit], true, nil
 		}
@@ -825,6 +865,21 @@ func runnerReadWorkspaceBaseFile(ctx context.Context, root string, repositories 
 	if err != nil {
 		return "", false, err
 	}
+	return runnerReadWorkspaceBaseFileLogicalRel(ctx, root, repositories, workspaceRel)
+}
+
+// runnerReadWorkspaceBaseFileLogical reads the HEAD version of a logical path
+// even when the working-tree file was deleted, so single-file diffs can still
+// render deleted tracked files.
+func runnerReadWorkspaceBaseFileLogical(ctx context.Context, root string, repositories []domain.RepositoryContext, raw string) (string, bool, error) {
+	rel, err := runnerWorkspaceLogicalPath(raw)
+	if err != nil {
+		return "", false, err
+	}
+	return runnerReadWorkspaceBaseFileLogicalRel(ctx, root, repositories, rel)
+}
+
+func runnerReadWorkspaceBaseFileLogicalRel(ctx context.Context, root string, repositories []domain.RepositoryContext, workspaceRel string) (string, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	for _, repository := range runnerWorkspaceRepositoryRoots(root, repositories) {
@@ -841,12 +896,116 @@ func runnerReadWorkspaceBaseFile(ctx context.Context, root string, repositories 
 		}
 		// The base is HEAD's blob. A path HEAD never had (untracked, or
 		// registered with `git add -N` by a node) has an empty base.
-		if _, err := gitwork.ReadWorkspaceGit(ctx, repository.path, "cat-file", "-e", "HEAD:"+filepath.ToSlash(rel)); err != nil {
+		kindOut, err := gitwork.ReadWorkspaceGit(ctx, repository.path, "cat-file", "-t", "HEAD:"+filepath.ToSlash(rel))
+		if err != nil || strings.TrimSpace(string(kindOut)) != "blob" {
 			return "", false, nil
 		}
 		out, err := gitwork.ReadWorkspaceGit(ctx, repository.path, "show", "HEAD:"+filepath.ToSlash(rel))
 		if err != nil {
 			return "", false, fmt.Errorf("read base file: %w", err)
+		}
+		if len(out) > runnerWorkspaceFileLimit {
+			return string(out[:runnerWorkspaceFileLimit]), true, nil
+		}
+		if bytes.IndexByte(out, 0) >= 0 {
+			return "", false, fmt.Errorf("binary files cannot be previewed")
+		}
+		return string(out), false, nil
+	}
+	return "", false, nil
+}
+
+func runnerWorkspaceBranchBase(ctx context.Context, dir, branch string) string {
+	branch = strings.TrimSpace(branch)
+	if branch == "" || strings.HasPrefix(branch, "-") || strings.Contains(branch, "..") || strings.ContainsAny(branch, " \t\r\n~^:?*[\\") {
+		return "HEAD"
+	}
+	for _, candidate := range []string{"origin/" + branch, branch, "refs/remotes/origin/" + branch} {
+		out, err := gitwork.ReadWorkspaceGit(ctx, dir, "merge-base", "HEAD", candidate)
+		if err != nil {
+			continue
+		}
+		if sha := strings.TrimSpace(string(out)); sha != "" {
+			return sha
+		}
+	}
+	return "HEAD"
+}
+
+func runnerReadWorkspaceBranchDiff(ctx context.Context, root string, repositories []domain.RepositoryContext, raw string) (string, bool, error) {
+	raw = strings.TrimSpace(raw)
+	if raw != "" {
+		logical, err := runnerWorkspaceLogicalPath(raw)
+		if err != nil {
+			return "", false, err
+		}
+		raw = logical
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var combined bytes.Buffer
+	for _, repository := range runnerWorkspaceRepositoryRoots(root, repositories) {
+		if _, err := os.Stat(filepath.Join(repository.path, ".git")); err != nil {
+			continue
+		}
+		rel := raw
+		if repository.label != "" {
+			prefix := strings.TrimSuffix(repository.label, "/") + "/"
+			if raw != "" && !strings.HasPrefix(raw, prefix) {
+				continue
+			}
+			rel = strings.TrimPrefix(raw, prefix)
+		}
+		base := runnerWorkspaceBranchBase(ctx, repository.path, repository.baseBranch)
+		label := strings.Trim(repository.label, "/")
+		args := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color"}
+		if label != "" {
+			args = append(args, "--src-prefix=a/"+label+"/", "--dst-prefix=b/"+label+"/")
+		}
+		args = append(args, base, "--")
+		if rel != "" {
+			args = append(args, filepath.FromSlash(rel))
+		}
+		out, err := gitwork.ReadWorkspaceGit(ctx, repository.path, args...)
+		if err != nil {
+			return "", false, fmt.Errorf("read git branch diff: %w", err)
+		}
+		combined.Write(runnerFilterSensitiveUnifiedDiff(out, repository.label))
+		if combined.Len() > runnerWorkspaceFileLimit {
+			return combined.String()[:runnerWorkspaceFileLimit], true, nil
+		}
+	}
+	return combined.String(), false, nil
+}
+
+func runnerReadWorkspaceBranchBaseFile(ctx context.Context, root string, repositories []domain.RepositoryContext, raw string) (string, bool, error) {
+	rel, err := runnerWorkspaceLogicalPath(raw)
+	if err != nil {
+		return "", false, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for _, repository := range runnerWorkspaceRepositoryRoots(root, repositories) {
+		fileRel := rel
+		if repository.label != "" {
+			prefix := strings.TrimSuffix(repository.label, "/") + "/"
+			if !strings.HasPrefix(rel, prefix) {
+				continue
+			}
+			fileRel = strings.TrimPrefix(rel, prefix)
+		}
+		if _, err := os.Stat(filepath.Join(repository.path, ".git")); err != nil {
+			continue
+		}
+		base := runnerWorkspaceBranchBase(ctx, repository.path, repository.baseBranch)
+		spec := base + ":" + filepath.ToSlash(fileRel)
+		kindOut, err := gitwork.ReadWorkspaceGit(ctx, repository.path, "cat-file", "-t", spec)
+		if err != nil || strings.TrimSpace(string(kindOut)) != "blob" {
+			return "", false, nil
+		}
+		out, err := gitwork.ReadWorkspaceGit(ctx, repository.path, "show", spec)
+		if err != nil {
+			return "", false, fmt.Errorf("read branch base file: %w", err)
 		}
 		if len(out) > runnerWorkspaceFileLimit {
 			return string(out[:runnerWorkspaceFileLimit]), true, nil
@@ -875,17 +1034,190 @@ func runnerSafeGitObjectID(raw string) (string, bool) {
 
 func runnerWorkspaceLogicalPath(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
-	if strings.ContainsRune(raw, '\x00') || filepath.IsAbs(raw) {
+	if strings.ContainsRune(raw, '\x00') || filepath.IsAbs(raw) || strings.HasPrefix(raw, ":") {
 		return "", fmt.Errorf("invalid workspace path")
 	}
 	rel := filepath.Clean(filepath.FromSlash(raw))
 	if rel == "." {
 		rel = ""
 	}
-	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || runnerWorkspacePathSensitive(filepath.ToSlash(rel)) {
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || strings.HasPrefix(rel, ":") || runnerWorkspacePathSensitive(filepath.ToSlash(rel)) {
 		return "", fmt.Errorf("workspace path is not accessible")
 	}
 	return filepath.ToSlash(rel), nil
+}
+
+func runnerParseUnifiedDiffGitPath(raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", false
+	}
+	if strings.HasPrefix(raw, "\"") {
+		unquoted, err := strconv.Unquote(raw)
+		if err != nil {
+			return "", false
+		}
+		raw = unquoted
+	}
+	if raw == "/dev/null" {
+		return "", true
+	}
+	for _, prefix := range []string{"a/", "b/"} {
+		if strings.HasPrefix(raw, prefix) {
+			raw = strings.TrimPrefix(raw, prefix)
+			break
+		}
+	}
+	return raw, true
+}
+
+func runnerUnifiedDiffHeaderPaths(line string) (paths []string, ambiguous bool) {
+	trimmed := strings.TrimRight(line, "\r\n")
+	switch {
+	case strings.HasPrefix(trimmed, "diff --git "):
+		rest := strings.TrimPrefix(trimmed, "diff --git ")
+		var toks []string
+		for len(rest) > 0 {
+			rest = strings.TrimLeft(rest, " \t")
+			if rest == "" {
+				break
+			}
+			if rest[0] == '"' {
+				i := 1
+				for i < len(rest) {
+					if rest[i] == '\\' && i+1 < len(rest) {
+						i += 2
+						continue
+					}
+					if rest[i] == '"' {
+						i++
+						break
+					}
+					i++
+				}
+				toks = append(toks, rest[:i])
+				rest = rest[i:]
+			} else if idx := strings.Index(rest, " \""); idx >= 0 {
+				toks = append(toks, rest[:idx])
+				rest = rest[idx+1:]
+			} else if idx := strings.LastIndex(rest, " b/"); idx > 0 {
+				toks = append(toks, rest[:idx], rest[idx+1:])
+				rest = ""
+			} else {
+				toks = append(toks, rest)
+				rest = ""
+			}
+		}
+		for _, tok := range toks {
+			p, ok := runnerParseUnifiedDiffGitPath(tok)
+			if !ok {
+				return nil, true
+			}
+			if p != "" {
+				paths = append(paths, p)
+			}
+			for _, frag := range strings.Fields(tok) {
+				if fp, ok := runnerParseUnifiedDiffGitPath(frag); ok && fp != "" {
+					paths = append(paths, fp)
+				}
+			}
+		}
+		return paths, len(toks) < 2
+	case strings.HasPrefix(trimmed, "--- "), strings.HasPrefix(trimmed, "+++ "):
+		rest := strings.TrimPrefix(strings.TrimPrefix(trimmed, "--- "), "+++ ")
+		if tabIdx := strings.IndexByte(rest, '\t'); tabIdx >= 0 && !strings.HasPrefix(rest, "\"") {
+			rest = rest[:tabIdx]
+		}
+		if p, ok := runnerParseUnifiedDiffGitPath(rest); ok && p != "" {
+			paths = append(paths, p)
+		} else if !ok {
+			return nil, true
+		}
+		return paths, false
+	case strings.HasPrefix(trimmed, "rename from "), strings.HasPrefix(trimmed, "rename to "):
+		rest := strings.TrimPrefix(strings.TrimPrefix(trimmed, "rename from "), "rename to ")
+		if p, ok := runnerParseUnifiedDiffGitPath(rest); ok && p != "" {
+			paths = append(paths, p)
+		} else if !ok {
+			return nil, true
+		}
+		return paths, false
+	}
+	return nil, false
+}
+
+func runnerFilterSensitiveUnifiedDiff(raw []byte, repoLabel string) []byte {
+	if len(raw) == 0 {
+		return raw
+	}
+	label := strings.Trim(filepath.ToSlash(strings.TrimSpace(repoLabel)), "/")
+	if label == "." {
+		label = ""
+	}
+	lines := bytes.SplitAfter(raw, []byte("\n"))
+	var out bytes.Buffer
+	var section [][]byte
+	flush := func() {
+		if len(section) == 0 {
+			return
+		}
+		isDiff := false
+		drop := false
+		inHunk := false
+		checkPath := func(p string) {
+			p = strings.TrimPrefix(filepath.ToSlash(p), "./")
+			if p == "" || p == "." || p == "/dev/null" {
+				return
+			}
+			if runnerWorkspacePathSensitive(p) {
+				drop = true
+				return
+			}
+			if label != "" && p != label && !strings.HasPrefix(p, label+"/") {
+				if runnerWorkspacePathSensitive(filepath.ToSlash(filepath.Join(label, p))) {
+					drop = true
+				}
+			}
+		}
+		for _, line := range section {
+			text := string(line)
+			if strings.HasPrefix(text, "diff --git ") {
+				isDiff = true
+				inHunk = false
+			} else if strings.HasPrefix(text, "@@ ") || strings.HasPrefix(text, "Binary files ") {
+				inHunk = true
+			}
+			if inHunk {
+				continue
+			}
+			paths, ambiguous := runnerUnifiedDiffHeaderPaths(text)
+			if ambiguous {
+				drop = true
+			}
+			for _, p := range paths {
+				checkPath(p)
+			}
+		}
+		if isDiff && drop {
+			section = section[:0]
+			return
+		}
+		for _, line := range section {
+			out.Write(line)
+		}
+		section = section[:0]
+	}
+	for _, line := range lines {
+		if len(line) == 0 {
+			continue
+		}
+		if bytes.HasPrefix(line, []byte("diff --git ")) {
+			flush()
+		}
+		section = append(section, line)
+	}
+	flush()
+	return out.Bytes()
 }
 
 func runnerFindWorkspaceRepository(root string, repositories []domain.RepositoryContext, name string) (path, label string, ok bool) {
@@ -1007,7 +1339,12 @@ func runnerReadWorkspaceGitBlob(ctx context.Context, root string, repositories [
 		if _, err := os.Stat(filepath.Join(repository.path, ".git")); err != nil {
 			continue
 		}
-		out, err := gitwork.ReadWorkspaceGit(ctx, repository.path, "show", object+":"+fileRel)
+		spec := object + ":" + fileRel
+		kindOut, err := gitwork.ReadWorkspaceGit(ctx, repository.path, "cat-file", "-t", spec)
+		if err != nil || strings.TrimSpace(string(kindOut)) != "blob" {
+			return "", 0, nil
+		}
+		out, err := gitwork.ReadWorkspaceGit(ctx, repository.path, "show", spec)
 		if err != nil {
 			return "", 0, nil
 		}

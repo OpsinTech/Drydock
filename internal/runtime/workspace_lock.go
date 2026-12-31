@@ -2,6 +2,8 @@ package runtime
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -14,19 +16,67 @@ func (m *Manager) lockPath(id string) string {
 	return filepath.Join(m.root, sandboxLockDir, safeID(id)+".lock")
 }
 
+func (m *Manager) depCacheLockPath(cacheKey string) string {
+	sum := sha256.Sum256([]byte(cacheKey))
+	return filepath.Join(m.root, sandboxLockDir, fmt.Sprintf("dep-%x.lock", sum[:16]))
+}
+
 func (m *Manager) acquireLock(ctx context.Context, id string) (*os.File, error) {
-	if err := os.MkdirAll(filepath.Join(m.root, sandboxLockDir), 0o700); err != nil {
+	return m.acquireLockMode(ctx, id, false)
+}
+
+func (m *Manager) acquireSharedLock(ctx context.Context, id string) (*os.File, error) {
+	return m.acquireLockMode(ctx, id, true)
+}
+
+func (m *Manager) acquireLockMode(ctx context.Context, id string, shared bool) (*os.File, error) {
+	return m.acquirePathLock(ctx, m.lockPath(id), shared)
+}
+
+func (m *Manager) acquireDepCacheLock(ctx context.Context, cacheKey string, shared bool) (*os.File, error) {
+	return m.acquirePathLock(ctx, m.depCacheLockPath(cacheKey), shared)
+}
+
+func (m *Manager) acquirePathLock(ctx context.Context, lockPath string, shared bool) (*os.File, error) {
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(m.lockPath(id), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
+	var f *os.File
+	closeFile := func() {
+		if f != nil {
+			_ = f.Close()
+			f = nil
+		}
 	}
-	if err := flockExclusive(ctx, f); err != nil {
-		_ = f.Close()
-		return nil, err
+	defer closeFile()
+	mode := syscall.LOCK_EX
+	if shared {
+		mode = syscall.LOCK_SH
 	}
-	return f, nil
+	for {
+		if f == nil {
+			var err error
+			f, err = os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if err := flock(ctx, f, mode); err != nil {
+			return nil, err
+		}
+		openedInfo, statErr := f.Stat()
+		pathInfo, pathErr := os.Stat(lockPath)
+		if statErr == nil && pathErr == nil && os.SameFile(openedInfo, pathInfo) {
+			held := f
+			f = nil
+			return held, nil
+		}
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		closeFile()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
 }
 
 func flockExclusive(ctx context.Context, f *os.File) error {

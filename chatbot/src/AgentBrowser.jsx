@@ -20,7 +20,7 @@ const startingLabel = () => uiText("正在启动 Agent 浏览器…", "Starting 
 // browser on the execution machine as a live screencast.
 // onAddElement, when given, lets the user pick an element of a native page
 // and add it to the composer as context for the Agent.
-export default function AgentBrowser({ runId, request = null, onRequestHandled = () => {}, onAddElement = null }) {
+export default function AgentBrowser({ runId, active = true, request = null, onRequestHandled = () => {}, onAddElement = null }) {
   // Decided before the first render, so a native page never starts a screencast.
   const [native, setNative] = useState(() => {
     const target = request?.url ? devServerTarget(request.url) : null;
@@ -62,11 +62,13 @@ export default function AgentBrowser({ runId, request = null, onRequestHandled =
         }}
         onScreencast={() => setNative(null)}
         onAddElement={onAddElement}
+        active={active}
       />
     );
   return (
     <ScreencastBrowser
       runId={runId}
+      active={active}
       request={forward}
       onRequestHandled={forwarded}
       onNative={(target) => setNative({ ...target, key: `${Date.now()}` })}
@@ -78,13 +80,47 @@ export default function AgentBrowser({ runId, request = null, onRequestHandled =
 // DevServerFrame renders a dev server or a file of the workspace in an iframe
 // served by the platform under /devpreview/: native input, scrolling and
 // devtools.
-function DevServerFrame({ runId, port, path, onOpen, onScreencast, onAddElement = null }) {
+function DevServerFrame({ runId, active = true, port, path, onOpen, onScreencast, onAddElement = null }) {
   const frameRef = useRef(null);
   const addressRef = useRef(null);
   const [address, setAddress] = useState(`${devServerOrigin(port)}${path}`);
-  const [src] = useState(() => devServerURL(runId, port, path));
+  const [url, setUrl] = useState(() => {
+    const initial = devServerURL(runId, port, path);
+    // Keep the browser's own origin when the platform is served over HTTPS so
+    // the proxy frame is not blocked as mixed content.
+    return window.location.protocol === "https:" && initial.startsWith("/")
+      ? window.location.origin + initial
+      : initial;
+  });
   const [loading, setLoading] = useState(true);
   const [loads, setLoads] = useState(0);
+  const resolvedSrc = (value) =>
+    window.location.protocol === "https:" && value.startsWith("/")
+      ? window.location.origin + value
+      : value;
+  const reloadFrame = (target) => {
+    const frame = frameRef.current;
+    if (!frame) return;
+    try {
+      frame.contentWindow.location.reload();
+    } catch {
+      frame.src = "about:blank";
+      requestAnimationFrame(() => {
+        if (frameRef.current === frame) frame.src = target;
+      });
+    }
+  };
+  const navigateFrame = (nextURL) => {
+    const next = resolvedSrc(nextURL);
+    if (next === url) {
+      // Resubmitting the current URL should not leave the loading overlay up.
+      reloadFrame(next);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setUrl(next);
+  };
   const pick = useElementPicker(frameRef, loads);
   const targetLabel = port === "file" ? uiText("工作区文件", "Workspace file") : devServerLabel(port);
   const current = () => {
@@ -94,15 +130,17 @@ function DevServerFrame({ runId, port, path, onOpen, onScreencast, onAddElement 
       return null;
     }
   };
-  // Client-side routing changes the address without a load event.
+  // Client-side routing changes the address without a load event. Skip the
+  // poll entirely while the pane is hidden instead of reading a detached frame.
   useEffect(() => {
+    if (!active) return undefined;
     const timer = setInterval(() => {
       const location = current();
       if (!location || location.href === "about:blank" || document.activeElement === addressRef.current) return;
       setAddress(devServerAddress(runId, port, location));
     }, 800);
     return () => clearInterval(timer);
-  }, [runId, port]);
+  }, [runId, port, active]);
   const history = (step) => {
     try {
       frameRef.current?.contentWindow?.history.go(step);
@@ -112,15 +150,11 @@ function DevServerFrame({ runId, port, path, onOpen, onScreencast, onAddElement 
   };
   const reload = () => {
     setLoading(true);
-    try {
-      frameRef.current.contentWindow.location.reload();
-    } catch {
-      frameRef.current.src = src;
-    }
+    reloadFrame(url);
   };
   const openWindow = () => {
     const location = current();
-    const href = location && location.href !== "about:blank" ? location.href : src;
+    const href = location && location.href !== "about:blank" ? location.href : url;
     window.open(href, "_blank", "noopener");
   };
   const button = (icon, label, onClick, extra = "") => (
@@ -140,12 +174,15 @@ function DevServerFrame({ runId, port, path, onOpen, onScreencast, onAddElement 
             event.preventDefault();
             const target = address.trim();
             if (!target) return;
-            const next = devServerTarget(/^[a-z][a-z0-9+.-]*:/i.test(target) ? target : `http://${target}`);
+            const normalized = /^[a-z][a-z0-9+.-]*:/i.test(target)
+              ? target
+              : `http://${target}`;
+            const next = devServerTarget(normalized);
             if (next && next.port === port) {
-              setLoading(true);
-              frameRef.current.src = devServerURL(runId, port, next.path);
+              const nextURL = devServerURL(runId, port, next.path);
+              navigateFrame(nextURL);
               addressRef.current?.blur();
-            } else onOpen(target);
+            } else onOpen(normalized);
           }}
         >
           <HarnessIcon name="globe" size={13} />
@@ -159,6 +196,24 @@ function DevServerFrame({ runId, port, path, onOpen, onScreencast, onAddElement 
           />
           {onAddElement ? <AnnotateButton picking={pick.picking} onClick={pick.toggle} /> : null}
         </form>
+        <div
+          className="agent-browser-port-shortcuts"
+          role="group"
+          aria-label="开发服务器端口"
+          data-testid="agent-browser-port-shortcuts"
+        >
+          {[3000, 5173, 8080, 4173].map((portNumber) => (
+            <button
+              key={portNumber}
+              type="button"
+              className={String(portNumber) === String(port) ? "is-active" : ""}
+              aria-pressed={String(portNumber) === String(port)}
+              onClick={() => onOpen(`http://localhost:${portNumber}/`)}
+            >
+              {portNumber}
+            </button>
+          ))}
+        </div>
         {button("preview-expand", "在新窗口打开", openWindow)}
         {button("monitor", "切换到 Agent 浏览器画面", onScreencast)}
       </div>
@@ -167,7 +222,7 @@ function DevServerFrame({ runId, port, path, onOpen, onScreencast, onAddElement 
           ref={frameRef}
           className="agent-browser-frame"
           title={port === "file" ? targetLabel : uiText(`开发服务器 localhost:${port}`, `Development server localhost:${port}`)}
-          src={src}
+          src={url}
           onLoad={() => {
             setLoading(false);
             setLoads((n) => n + 1);
@@ -598,6 +653,7 @@ function useScreencastPicker(runId, stageRef, screenRef) {
 // is the fallback.
 function ScreencastBrowser({
   runId,
+  active = true,
   request = null,
   onRequestHandled = () => {},
   onNative = () => {},
@@ -614,9 +670,16 @@ function ScreencastBrowser({
   const [notice, setNotice] = useState("");
   const [address, setAddress] = useState("");
   const [denied, setDenied] = useState(false);
+  const [zoom, setZoom] = useState("fit");
   const pick = useScreencastPicker(runId, stageRef, screenRef);
   const picking = useRef(false);
   picking.current = pick.active;
+  // Visibility only pauses/resumes the stream. Keeping it out of the effect
+  // below means switching tabs no longer throws away the session: the startup
+  // overlay, the read-only verdict and the frame on screen all survive.
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const resumeRef = useRef(null);
 
   useEffect(() => {
     if (!runId) return undefined;
@@ -628,10 +691,10 @@ function ScreencastBrowser({
     let alive = true;
     let seq = 0, state = null, queue = [], sending = false, lastInput = 0;
     let moveTimer = 0, pendingMove = null, ws = null, wsFails = 0, frameURL = "";
-    let starting = 0, ready = false, readOnly = false, polling = false;
+    let starting = 0, ready = false, readOnly = false, polling = false, loopGen = 0, terminal = false;
     let pendingNavigate = "", noticeTimer = 0, reconnectTimer = 0, sizeTimer = 0, sentSize = "";
     // A hidden page stops streaming; the browser keeps running on the executor.
-    const live = () => alive && !document.hidden;
+    const live = () => alive && activeRef.current && !document.hidden;
 
     function notify(message) {
       if (!alive || !message) return;
@@ -754,8 +817,12 @@ function ScreencastBrowser({
       };
       screen.src = url;
     }
+    function stopLoop() {
+      loopGen += 1;
+      polling = false;
+    }
     function connect() {
-      if (!live() || ws) return;
+      if (!live() || ws || terminal) return;
       let opened = false;
       const socket = new WebSocket(
         `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}${endpoint}/stream`,
@@ -794,8 +861,11 @@ function ScreencastBrowser({
       };
       socket.onclose = () => {
         if (ws === socket) ws = null;
-        if (!live()) return;
+        // A user-initiated tab-switch pause is not a failed connection.
+        if (!alive || !activeRef.current || document.hidden) return;
+        starting = 0;
         if (!opened && ++wsFails >= 2) {
+          if (document.hidden) return;
           loop();
           return;
         }
@@ -803,36 +873,54 @@ function ScreencastBrowser({
       };
     }
     async function loop() {
-      if (polling) return;
+      if (polling || terminal) return;
+      const gen = ++loopGen;
       polling = true;
       let delay = 0;
       try {
-        while (live()) {
+        while (live() && gen === loopGen && !terminal) {
           if (delay) await new Promise((r) => setTimeout(r, delay));
-          if (!live()) return;
+          if (!live() || gen !== loopGen || terminal) return;
           try {
             const next = await call({ operation: state ? "frame" : "status", after: seq, waitMs: 3000 });
-            if (!live()) return;
+            if (!live() || gen !== loopGen || terminal) return;
             paint(next);
             delay = next.available ? 0 : 4000;
           } catch (err) {
-            if (!live()) return;
+            if (!live() || gen !== loopGen || terminal) return;
+            // Auth failures and missing runs/browsers are terminal: retrying
+            // on a timer only hammers the API without ever succeeding.
+            if ([401, 403, 404].includes(err?.status)) {
+              terminal = true;
+              starting = 0;
+              setStatus("未连接");
+              setOverlay({ text: err.message || "Agent 浏览器不可用", tone: "error" });
+              return;
+            }
             setOverlay({ text: err.message, tone: "error" });
             delay = 4000;
           }
         }
       } finally {
-        polling = false;
+        if (gen === loopGen) polling = false;
       }
     }
     const resume = () => {
-      if (document.hidden) {
+      if (!activeRef.current || document.hidden) {
+        // Drop the reconnect that is already queued, otherwise it fires after
+        // this pause and reopens the socket behind a hidden pane.
+        clearTimeout(reconnectTimer);
+        reconnectTimer = 0;
+        starting = 0;
+        stopLoop();
         ws?.close();
         return;
       }
+      if (terminal) return;
       if (typeof WebSocket !== "function" || wsFails >= 2) loop();
       else connect();
     };
+    resumeRef.current = resume;
 
     function flush() {
       if (readOnly) {
@@ -1029,6 +1117,7 @@ function ScreencastBrowser({
     else loop();
     return () => {
       alive = false;
+      resumeRef.current = null;
       controller.current = null;
       for (const [target, type, fn, options] of listeners) target.removeEventListener(type, fn, options);
       observer?.disconnect();
@@ -1039,6 +1128,11 @@ function ScreencastBrowser({
       if (frameURL) URL.revokeObjectURL(frameURL);
     };
   }, [runId]);
+
+  // Tab switch: pause the stream on the way out, reopen it on the way back.
+  useEffect(() => {
+    resumeRef.current?.();
+  }, [active]);
 
   // A link the user clicked in the conversation. App clears the request once
   // handled, so reopening the tab does not navigate again.
@@ -1090,6 +1184,26 @@ function ScreencastBrowser({
             <AnnotateButton picking={pick.picking} disabled={!page.available} onClick={pick.toggle} />
           ) : null}
         </form>
+        <button
+          type="button"
+          className={`agent-browser-btn${zoom === "fit" ? " is-active" : ""}`}
+          aria-label="适应宽度"
+          title="适应宽度"
+          aria-pressed={zoom === "fit"}
+          onClick={() => setZoom("fit")}
+        >
+          {uiText("适应宽度", "Fit")}
+        </button>
+        <button
+          type="button"
+          className={`agent-browser-btn${zoom === "actual" ? " is-active" : ""}`}
+          aria-label="1:1 原尺寸"
+          title="1:1 原尺寸"
+          aria-pressed={zoom === "actual"}
+          onClick={() => setZoom("actual")}
+        >
+          1:1
+        </button>
         {navButton("plus", uiText("新标签页", "New tab"), "newTab")}
         {devServerTarget(address) ? (
           <button
@@ -1138,7 +1252,7 @@ function ScreencastBrowser({
       ) : null}
       <div
         ref={stageRef}
-        className={`agent-browser-stage${page.available ? "" : " is-offline"}`}
+        className={`agent-browser-stage${page.available ? "" : " is-offline"}${zoom === "actual" ? " is-actual-size" : ""}`}
         tabIndex={0}
         aria-label={denied ? "Agent 浏览器画面（只读）" : "Agent 浏览器画面，点击后可直接操作"}
       >

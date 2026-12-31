@@ -133,6 +133,9 @@ func (r *RunsRepo) beginWorkspaceLease(runID string, now time.Time, touch, resto
 		if err != nil {
 			return err
 		}
+		if !touch && !restoring && (run.Status == "running" || run.Status == "queued") {
+			return ErrWorkspaceInUse
+		}
 		if run.Kind == domain.RunKindWorkspace && !sopPreparation {
 			busy, err := workspaceSOPRunExists(r.workspaceSOPRuns(tx, runID, []string{"running"}))
 			if err != nil {
@@ -396,7 +399,7 @@ func (r *RunsRepo) RestoreCheckpointWorkspaceBinding(runID, token, host, root st
 			return err
 		}
 		return tx.Model(&runRow{}).Where("id = ?", runID).Updates(map[string]any{
-			"workspace_cleaned_at": nil, "revision": gorm.Expr("revision + 1"), "workspace_host": host, "workspace_root": root,
+			"workspace_cleaned_at": nil, "revision": gorm.Expr("revision + 1"), "workspace_host": host, "runtime_node_id": host, "workspace_root": root,
 		}).Error
 	})
 }

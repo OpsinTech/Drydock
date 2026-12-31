@@ -239,3 +239,272 @@ test('skip reasons keep route labels verbatim while naming upstream nodes', asyn
   assert.equal(texts.punctuationId, '上游Build Check 已跳过，因此跳过 Join');
   assert.equal(texts.punctuationPointer, '上游Build Check 的产物 classification 字段 /field；0 已跳过 未匹配条件 true；零点节点 已跳过，因此跳过 Join');
 });
+
+// 纯人工门禁节点没有可重跑的执行体，卡片上不该出现点了也没用的重试按钮。
+test('a pure approval gate offers no retry button while agent waits still do', async (t) => {
+  const app = await loadApp();
+  t.after(app.close);
+  const out = app.evaluate(`(() => {
+    const wf={id:'flow-gate',nodes:[
+      {id:'build',name:'构建',type:'script'},
+      {id:'gate',name:'验收',type:'approval',rejectTo:'build'},
+      {id:'agent',name:'评审',type:'agent'}]};
+    const run={id:'run-gate-btn',status:'waiting',workflowSnapshot:wf,
+      nodes:{build:{status:'succeeded'},gate:{status:'waiting_approval'},agent:{status:'waiting_approval'}}};
+    return {
+      gate:waitingActionButtons(run.id,'gate',run.nodes.gate,wf.nodes[1],wf.nodes,run),
+      agent:waitingActionButtons(run.id,'agent',run.nodes.agent,wf.nodes[2],wf.nodes,run),
+    };
+  })()`);
+  assert.match(out.gate, /data-approve="run-gate-btn"/);
+  assert.match(out.gate, /data-reject="run-gate-btn"/);
+  assert.doesNotMatch(out.gate, /data-retry-node/);
+  assert.match(out.agent, /data-approve="run-gate-btn"/);
+  assert.match(out.agent, /data-retry-node="run-gate-btn"/);
+  assert.match(out.agent, /补充信息，重跑当前节点/);
+});
+
+// 卡片里写的说明就是退回原因：预填它，并且只提交一份，不再包一层「人工补充上下文」。
+test('sending a run back prefills the card note and submits a single reason', async (t) => {
+  const app = await loadApp();
+  t.after(app.close);
+  app.router.post('/api/runs/run-reject/reject', { ok: true });
+  const run = {
+    id: 'run-reject', projectId: 'p1', status: 'waiting', workflowId: 'flow-approval',
+    createdAt: '2026-10-20T10:00:00Z',
+    executionContext: { responsibleUserId: 7, projectId: 'p1' },
+    workflowSnapshot: {
+      id: 'flow-approval', name: '交付 LOOP', version: 1, revision: 1,
+      nodes: [{ id: 'build', name: '构建', type: 'script' },
+        { id: 'review', name: '验收', type: 'approval', rejectTo: 'build' }],
+      edges: [{ source: 'build', target: 'review' }],
+    },
+    nodes: { build: { status: 'succeeded' }, review: { status: 'waiting_approval' } },
+  };
+  app.evaluate(`
+    state.currentUser={id:7,loginName:'reviewer'};
+    state.data.projects=[{id:'p1',key:'AF',name:'Alpha',ownerId:7,members:[]}];state.projectFilter='p1';
+    state.data.issues=[];state.data.tasks=[];
+    state.data.runs=[${JSON.stringify(run)}];
+    const host=document.createElement('div');host.className='ap-card';host.dataset.apNoteKey='note';
+    host.innerHTML='<textarea data-human-context>缺少性能数据，补齐后再继续</textarea>' +
+      '<button id="reject-source" data-target="build" data-target-name="构建"></button>';
+    document.body.append(host);
+  `);
+  const pending = app.evaluate(`rejectRun('run-reject','review',document.querySelector('#reject-source'))`);
+  await settle(3);
+  const modal = app.document.querySelector('#confirmModal');
+  assert.ok(modal.classList.contains('open'), 'reject prompt did not open');
+  const input = app.document.querySelector('#confirmPromptInput');
+  assert.equal(input.value, '缺少性能数据，补齐后再继续');
+  app.document.querySelector('#confirmOkBtn').click();
+  await pending;
+  await settle(3);
+  const call = app.router.calls.find(c => c.path === '/api/runs/run-reject/reject');
+  assert.ok(call, 'no reject request was sent');
+  assert.deepEqual(call.body, { nodeId: 'review', targetId: 'build', reason: '缺少性能数据，补齐后再继续' });
+  assert.doesNotMatch(String(call.body.reason), /人工补充上下文/);
+});
+
+test('deliverable links keep one row per slot and name patches after their step', async (t) => {
+  const app = await loadApp();
+  t.after(app.close);
+  const html = app.evaluate(`(() => {
+    const wf={id:'flow-artifacts',nodes:[
+      {id:'build',name:'构建',type:'script'},
+      {id:'verify',name:'验证',type:'script'},
+      {id:'gate',name:'验收',type:'approval'}],
+      edges:[{source:'build',target:'gate'},{source:'verify',target:'gate'}]};
+    const run={id:'run-artifacts',status:'waiting',repositories:[{repositoryId:'repo-1',name:'app'}],
+      workflowSnapshot:wf,
+      nodes:{build:{status:'succeeded'},verify:{status:'succeeded'},gate:{status:'waiting_approval'}},
+      artifacts:[
+        {id:'patch-old',nodeId:'build',name:'repository-patch',path:'/repo/app.patch',repositoryDir:'app',createdAt:'2026-01-01T00:00:00Z'},
+        {id:'patch-new',nodeId:'build',name:'repository-patch',path:'/repo/app.patch',repositoryDir:'app',createdAt:'2026-01-02T00:00:00Z'},
+        {id:'report-build',nodeId:'build',name:'report.md',path:'/repo/report.md',createdAt:'2026-01-01T00:00:00Z'},
+        {id:'report-verify',nodeId:'verify',name:'report.md',path:'/repo2/report.md',createdAt:'2026-01-01T00:00:00Z'},
+      ]};
+    return approvalReviewLinksHTML(run,wf.nodes[2]);
+  })()`);
+  // The rerun replaced the earlier patch for the same (step, repo, path).
+  assert.match(html, /data-review-artifact="patch-new"/);
+  assert.doesNotMatch(html, /data-review-artifact="patch-old"/);
+  // Patches are labelled after the step that produced them, not the raw name.
+  assert.match(html, /构建 · 代码补丁/);
+  // Two deliverables share a file name, so each keeps its step in front.
+  assert.match(html, /构建 · report\.md/);
+  assert.match(html, /验证 · report\.md/);
+  // Committed code changes stay reachable from the same block.
+  assert.match(html, /data-review-diff="run-artifacts"/);
+  assert.match(html, /查看已提交的代码变更/);
+});
+
+// 「没有澄清结论」对审批者不是信息：确认卡片上只保留真正生效的澄清。
+test('approval cards show a clarification only when it really exists', async (t) => {
+  const app = await loadApp();
+  t.after(app.close);
+  const out = app.evaluate(`(() => {
+    const make = status => ({executionContext:{clarificationInput:{status,revision:'r2'}}});
+    return {
+      approvalMissing:clarificationEvidenceHTML(make('missing'),'approval'),
+      approvalIncluded:clarificationEvidenceHTML(make('included'),'approval'),
+      runMissing:clarificationEvidenceHTML(make('missing'),'run'),
+      nothing:clarificationEvidenceHTML({executionContext:{}},'approval'),
+    };
+  })()`);
+  assert.equal(out.approvalMissing, '');
+  assert.equal(out.nothing, '');
+  assert.match(out.approvalIncluded, /本次运行已携带澄清结论/);
+  assert.match(out.approvalIncluded, /r2/);
+  assert.match(out.runMissing, /本次运行无可用的澄清结论/);
+});
+
+test('the flow strip marks done, current, and next steps and skips skipped branches', async (t) => {
+  const app = await loadApp();
+  t.after(app.close);
+  const out = app.evaluate(`(() => {
+    const wf={id:'flow-strip',nodes:[
+      {id:'build',name:'构建',type:'script'},
+      {id:'skipped',name:'跳过的分支',type:'agent'},
+      {id:'gate',name:'验收',type:'approval',rejectTo:'build'},
+      {id:'ship',name:'发布',type:'agent'}],
+      edges:[{source:'build',target:'gate'},{source:'skipped',target:'gate'},{source:'gate',target:'ship'}]};
+    const run={id:'run-strip',status:'waiting',workflowSnapshot:wf,
+      nodes:{build:{status:'succeeded'},skipped:{status:'skipped'},gate:{status:'waiting_approval'}}};
+    return {
+      html:approvalFlowStripHTML(run,wf.nodes[2]),
+      empty:approvalFlowStripHTML({workflowSnapshot:{nodes:[]}},{id:'x',type:'approval'}),
+      nonGate:approvalFlowStripHTML(run,wf.nodes[3]),
+    };
+  })()`);
+  assert.doesNotMatch(out.html, /跳过的分支/);
+  assert.match(out.html, /class="ap-flow-step is-done"[^>]*>构建</);
+  assert.match(out.html, /class="ap-flow-step is-current"[^>]*>验收</);
+  assert.match(out.html, /class="ap-flow-step is-next"[^>]*>发布</);
+  assert.match(out.html, /class="ap-flow-rework"[^>]*>退回至「构建」/);
+  assert.equal(out.empty, '');
+  assert.equal(out.nonGate, '');
+});
+
+test('the upstream summary quotes what the previous step actually produced', async (t) => {
+  const app = await loadApp();
+  t.after(app.close);
+  const out = app.evaluate(`(() => {
+    const wf={id:'flow-up',nodes:[
+      {id:'build',name:'构建',type:'script'},
+      {id:'quiet',name:'静默步骤',type:'script'},
+      {id:'gate',name:'验收',type:'approval'}],
+      edges:[{source:'build',target:'gate'},{source:'quiet',target:'gate'}]};
+    const run={id:'run-up',status:'waiting',workflowSnapshot:wf,nodes:{
+      build:{status:'succeeded',gateResult:{summary:'11 个测试全部通过'}},
+      quiet:{status:'succeeded',activity:'已完成'},
+      gate:{status:'waiting_approval'}}};
+    return {
+      html:approvalUpstreamSummaryHTML(run,wf.nodes[2]),
+      empty:approvalUpstreamSummaryHTML({workflowSnapshot:wf,nodes:{build:{status:'succeeded'},gate:{status:'waiting_approval'}}},wf.nodes[2]),
+    };
+  })()`);
+  assert.match(out.html, /上游执行摘要/);
+  assert.match(out.html, /构建<\/b><span[^>]*>11 个测试全部通过/);
+  // A step that only says “已完成” adds no information, and neither does an empty block.
+  assert.doesNotMatch(out.html, /静默步骤/);
+  assert.equal(out.empty, '');
+});
+
+test('an issue-linked approval card offers both the run and the requirement', async (t) => {
+  const app = await loadApp();
+  t.after(app.close);
+  const run = {
+    id: 'run-approval-card', projectId: 'p1', status: 'waiting', workflowId: 'flow-approval',
+    createdAt: '2026-10-20T10:00:00Z',
+    executionContext: { responsibleUserId: 7, projectId: 'p1' },
+    workflowSnapshot: {
+      id: 'flow-approval', name: '交付 LOOP', version: 1, revision: 1,
+      nodes: [{ id: 'build', name: '构建', type: 'script' },
+        { id: 'review', name: '验收', type: 'approval', rejectTo: 'build' }],
+      edges: [{ source: 'build', target: 'review' }],
+    },
+    nodes: { build: { status: 'succeeded' }, review: { status: 'waiting_approval' } },
+  };
+  const html = app.evaluate(`(() => {
+    state.currentUser={id:7,loginName:'reviewer'};
+    state.data.projects=[{id:'p1',key:'AF',name:'Alpha',ownerId:7,members:[]}];
+    state.data.issues=[{id:'iss-9',projectId:'p1',number:9,source:'github',title:'发布页样式错乱'}];
+    state.data.tasks=[{id:'task-9',runId:'run-approval-card',issueId:'iss-9',status:'running'}];
+    const run=${JSON.stringify(run)};
+    state.data.runs=[run];
+    return approvalCardHTML(run);
+  })()`);
+  const card = app.document.createElement('div');
+  card.innerHTML = html;
+  const side = card.querySelector('.ap-side');
+  assert.ok(side, 'card has no action column');
+  assert.equal(side.querySelector('[data-open-logs="run-approval-card"]').textContent.trim(), '查看运行');
+  assert.equal(side.querySelector('[data-open-issue="iss-9"]').textContent.trim(), '打开需求');
+  assert.match(card.querySelector('.ap-head b').textContent, /发布页样式错乱/);
+  assert.match(card.querySelector('.ap-meta').textContent, /AF-9/);
+});
+
+test('the view tabs, handled receipts, and cross-project hint drive the list', async (t) => {
+  const app = await loadApp();
+  t.after(app.close);
+  const card = (id, projectId) => ({
+    id, projectId, status: 'waiting', workflowId: 'flow-approval', createdAt: '2026-10-20T10:00:00Z',
+    executionContext: { responsibleUserId: 7, projectId },
+    workflowSnapshot: {
+      id: 'flow-approval', name: '交付 LOOP', version: 1, revision: 1,
+      nodes: [{ id: 'build', name: '构建', type: 'script' },
+        { id: 'review', name: '验收', type: 'approval', rejectTo: 'build' }],
+      edges: [{ source: 'build', target: 'review' }],
+    },
+    nodes: { build: { status: 'succeeded' }, review: { status: 'waiting_approval' } },
+  });
+  const mine = card('run-mine', 'p1');
+  const other = card('run-other', 'p2');
+  const done = {
+    ...card('run-done', 'p1'), status: 'running',
+    nodes: { build: { status: 'succeeded' }, review: { status: 'succeeded' } },
+  };
+  app.evaluate(`
+    state.currentUser={id:7,loginName:'reviewer'};
+    state.authRequired=false;
+    state.data.projects=[{id:'p1',key:'AF',name:'Alpha',ownerId:7,members:[]},{id:'p2',key:'OP',name:'Other',ownerId:7,members:[]}];
+    state.projectFilter='p1';
+    state.data.issues=[];state.data.tasks=[];
+    state.data.runs=${JSON.stringify([mine, other, done])};
+    window.__scopeCalls=0;
+    selectProject=()=>{window.__scopeCalls+=1};
+    recordApprovalDecision(state.data.runs.find(r=>r.id==='run-done'),'review','approved',{note:'验收通过'});
+  `);
+  await app.evaluate('renderApprovals(true)');
+  const tab = name => app.document.querySelector(`[data-ap-tab="${name}"]`);
+  assert.equal(tab('mine').classList.contains('active'), true);
+  assert.equal(tab('mine').querySelector('[data-ap-tab-count="mine"]').textContent, '1');
+  assert.equal(tab('handled').querySelector('[data-ap-tab-count="handled"]').textContent, '1');
+  assert.equal(app.document.querySelectorAll('#approvalList .ap-card').length, 1);
+  assert.match(app.document.querySelector('#approvalStats').textContent, /1 条待确认/);
+
+  // The other project is out of scope here, so the toolbar explains how to see it.
+  const hint = app.document.querySelector('#approvalScopeHint');
+  assert.equal(hint.hidden, false);
+  assert.match(hint.textContent, /其他项目还有 1 条待你确认/);
+  hint.querySelector('[data-ap-all-projects]').click();
+  assert.equal(app.evaluate('window.__scopeCalls'), 1);
+
+  tab('all').click();
+  await settle(4);
+  assert.equal(tab('all').classList.contains('active'), true);
+  assert.equal(tab('mine').classList.contains('active'), false);
+  assert.equal(app.document.querySelectorAll('#approvalList .ap-card').length, 1);
+
+  tab('handled').click();
+  await settle(4);
+  assert.equal(tab('handled').classList.contains('active'), true);
+  const handledCard = app.document.querySelector('#approvalList .ap-card.is-handled');
+  assert.ok(handledCard, 'the recorded decision did not reach the handled tab');
+  assert.match(handledCard.textContent, /已通过/);
+  assert.match(handledCard.textContent, /验收通过/);
+  assert.equal(handledCard.querySelector('[data-open-logs="run-done"]').textContent.trim(), '查看运行');
+  assert.match(app.document.querySelector('#approvalStats').textContent, /1 条已处理记录/);
+  assert.equal(app.document.querySelector('#approvalBatch').hidden, true);
+});

@@ -38,7 +38,7 @@ assert.deepEqual(
 );
 assert.deepEqual(
   scheduleLatestExecutionAction({ id: 'j4', skipDispatch: true, projectId: 'p1', lastStatus: 'success', lastSessionId: 'chat-gone', lastSessionGone: true, lastRunAt: '2026-11-26T01:00:00Z' }),
-  { kind: 'executions', jobId: 'j4', label: '执行记录（会话已清理）', tone: 'neutral' },
+  { kind: 'executions', jobId: 'j4', label: '调度记录（会话已清理）', tone: 'neutral' },
 );
 
 const form = {

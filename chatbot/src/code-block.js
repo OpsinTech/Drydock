@@ -555,6 +555,23 @@ function renderHastNodes(nodes, keyPrefix = "h") {
   });
 }
 
+export function languageForPath(path) {
+  return inferLanguageFromPath(path);
+}
+
+export function highlightCodeLine(text, language) {
+  const source = String(text ?? "");
+  if (!source || source.length > 2000) return null;
+  const resolved = resolveHighlightLanguage(language || languageForPath(""));
+  if (!resolved) return null;
+  try {
+    const tree = lowlight.highlight(resolved, source);
+    return renderHastNodes(tree.children) || null;
+  } catch {
+    return null;
+  }
+}
+
 export function highlightCodeNodes(source, language) {
   const text = String(source ?? "");
   if (!text || text.length > MAX_HIGHLIGHT_CHARS) return null;

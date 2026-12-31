@@ -227,8 +227,6 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	// master(net/http) 对带尾斜杠的 /api 子树路径按各自 handler 语义返回
 	// 405/404；gin 默认会 301 重定向到无斜杠路径，行为不同，关闭之。
 	g.RedirectTrailingSlash = false
-	g.Use(api.previews.previewHost())
-	g.Use(api.browser.devServerHost())
 	// gin 只有在显式注册 NoMethod 后才会对"路径匹配但方法不符"返回 405，
 	// 否则落入 404；这里同时把 405 响应统一成 JSON 形态。
 	g.NoMethod(func(c *gin.Context) {
@@ -246,6 +244,11 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 		g.Use(basicAuth(basicUser, basicPass))
 	}
 	g.Use(d.runWriteGuard(), d.assetWriteGuard())
+	// Preview and /devpreview are path-routed before API routes, but must run
+	// after logging, security headers, user auth and optional Basic Auth so a
+	// preview host cannot bypass deployment-wide access controls.
+	g.Use(api.previews.previewHost())
+	g.Use(api.browser.devServerHost())
 
 	g.GET("/api/notification-bots", api.notifications.bots)
 	g.POST("/api/notification-bots", api.notifications.bots)
@@ -636,6 +639,9 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	g.POST("/api/runs/:id/workspace/preparation", api.runs.workspacePreparation)
 	g.POST("/api/runs/:id/workspace/use", api.runs.workspaceActivity)
 	g.PUT("/api/runs/:id/workspace/file", api.runs.workspaceWrite)
+	g.POST("/api/runs/:id/workspace/mkdir", api.runs.workspaceMkdir)
+	g.DELETE("/api/runs/:id/workspace/file", api.runs.workspaceDelete)
+	g.POST("/api/runs/:id/workspace/rename", api.runs.workspaceRename)
 	g.POST("/api/runs/:id/workspace/terminal", api.runs.workspaceTerminal)
 	g.POST("/api/runs/:id/browser", api.browser.browser)
 	g.GET("/api/runs/:id/browser/stream", api.browser.stream)
@@ -646,6 +652,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	g.GET("/api/runs/:id/workspace/commit", api.runs.runWorkspace)
 	g.GET("/api/runs/:id/workspace/diff", api.runs.runWorkspace)
 	g.GET("/api/runs/:id/workspace/search", api.runs.runWorkspace)
+	g.GET("/api/runs/:id/workspace/terminal/stream", api.runs.workspaceTerminalStream)
 	g.POST("/api/runs/:id/signals", api.runs.run)
 	g.GET("/api/runs/:id/artifacts/:name", api.runs.run)
 	g.POST("/api/runs/:id/approve", api.runs.run)
@@ -666,6 +673,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	g.GET("/api/runs/:id/preview/download", api.previews.downloadRunPreview)
 	g.PUT("/api/runs/:id/preview/backend", api.previews.updatePreviewBackend)
 	g.PUT("/api/runs/:id/preview/sites/:site/backend", api.previews.updatePreviewBackend)
+	g.POST("/api/runs/:id/preview/detect", api.previews.detectRunPreview)
 	g.POST("/api/runs/:id/preview/session", api.previews.runPreviewSession)
 	g.DELETE("/api/runs/:id/preview/session/:sid", api.previews.deletePreviewSession)
 	g.DELETE("/api/runs/:id/preview", api.previews.deletePreview)

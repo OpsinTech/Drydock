@@ -712,6 +712,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		// the same run-owned sandbox.
 		r.Nodes[node.ID].SandboxID = sb.ID()
 	})
+	sb.interruptPrewarm()
 	sb.nodeMu.Lock()
 	preparing := true
 	defer func() {
@@ -1184,6 +1185,9 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			options := runtime.InvocationOptions{Language: current.ExecutionContext.Language, LocalizeBuiltinAssets: wf.Generic, RunID: runID, NodeID: node.ID, ResumeSessionID: resumeSessionID, Repositories: current.RepositoryContexts()}
 			if ex.Kind == "codex" {
 				options.CodexContextWindow = runtime.CodexModelContextWindow(sb.credentialSnapshot().Codex.Models, ex.Model)
+			}
+			if ex.Kind == "claude-code" {
+				options.ClaudeMaxOutputTokens = runtime.ClaudeCodeModelMaxOutputTokens(sb.credentialSnapshot().ClaudeCode.Models, ex.Model)
 			}
 			options.DisableBrowser = current.ExecutionContext.IsEvolutionReplay() || (!current.IsWorkspace() && !wf.BrowserVerification)
 			if requiresSubmit {
@@ -1665,12 +1669,73 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 	for _, artifact := range artifacts {
 		e.observe(runID, node.ID, domain.TelemetryEvent{Category: "artifact", Name: "artifact.published", Phase: "finish", Message: artifact.Name, Attributes: map[string]any{"artifactId": artifact.ID, "path": artifact.Path, "mediaType": artifact.MediaType, "size": artifact.Size, "sha256": artifact.SHA256}})
 	}
+	// A hand-written prototype is published before a gate pauses the run, so
+	// the approver can open the page while deciding. Unchanged prototypes are
+	// deduplicated by fingerprint inside the preview service.
+	e.archiveStaticPrototypeAfterNode(runID, effectiveNode, artifacts, retroWorkspace, reported != nil)
 	if manualGateName != "" {
 		return
 	}
 	if domain.IsPreviewBuildNode(node.ID) {
 		e.archivePreviewAfterBuild(runID)
 	}
+}
+
+// archiveStaticPrototypeAfterNode publishes a servable static HTML prototype
+// written by a node when the LOOP declares no preview build contract.
+func (e *Engine) archiveStaticPrototypeAfterNode(runID string, node domain.WorkflowNode, artifacts []domain.Artifact, workspace string, fromRunner bool) {
+	if e.preview == nil {
+		return
+	}
+	current, ok := e.repo.RunState(runID)
+	if !ok || current.WorkflowSnapshot.Preview.Static() {
+		return
+	}
+	var (
+		source, index, fingerprint string
+	)
+	if fromRunner || e.defaultExecutionRunner(current) != "" {
+		facts, ok := e.RunWorkspaceFacts(runID)
+		if !ok || facts.StaticPreviewSource == "" || facts.StaticPreviewIndex == "" {
+			return
+		}
+		source, index, fingerprint = facts.StaticPreviewSource, facts.StaticPreviewIndex, facts.StaticPreviewFingerprint
+	} else {
+		if strings.TrimSpace(workspace) == "" {
+			workspace = e.RunWorkspace(runID)
+		}
+		if strings.TrimSpace(workspace) == "" {
+			return
+		}
+		proto, ok := domain.DetectStaticHTMLPrototype(workspace, nodeArtifactPaths(node, artifacts), current.RepositoryContexts())
+		if !ok {
+			return
+		}
+		source, index, fingerprint = proto.SourcePath, proto.IndexFile, proto.Fingerprint
+	}
+	e.preview.ArchiveStaticPreview(current, source, index, fingerprint)
+}
+
+// nodeArtifactPaths returns the workspace paths this node produced, which the
+// prototype detector trusts over directory heuristics.
+func nodeArtifactPaths(node domain.WorkflowNode, artifacts []domain.Artifact) []string {
+	seen := map[string]bool{}
+	paths := make([]string, 0, len(artifacts)+len(node.ArtifactOutputs))
+	add := func(raw string) {
+		rel := strings.TrimSpace(raw)
+		if rel == "" || seen[rel] {
+			return
+		}
+		seen[rel] = true
+		paths = append(paths, rel)
+	}
+	for _, artifact := range artifacts {
+		add(artifact.Path)
+	}
+	for _, contract := range node.ArtifactOutputs {
+		add(contract.Path)
+	}
+	return paths
 }
 
 // archivePreviewAfterBuild publishes the static site as soon as the build

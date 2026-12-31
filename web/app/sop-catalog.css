@@ -6,7 +6,7 @@
  */
 #sopsView {
   --sop-ease-spring: cubic-bezier(.22, 1.25, .36, 1);
-  --sop-hover-shadow: 0 12px 28px -16px rgb(108 82 172 / .33);
+  --sop-hover-shadow: 0 12px 28px -16px rgb(22 119 255 / .24);
   /* The shared token block also sets type and colour; the heading, metrics and toolbar keep theirs. */
   font-family: inherit;
   color: inherit;
@@ -37,7 +37,7 @@ html[data-theme="dark"] #sopsView {
   flex-direction: column;
   padding: 18px 18px 14px;
   border: 1px solid var(--hui-border);
-  border-radius: 14px;
+  border-radius: 10px;
   background: var(--hui-surface);
   box-shadow: var(--hui-ind-shadow);
   color: var(--hui-text);
@@ -289,7 +289,7 @@ html[data-theme="dark"] #sopsView {
   gap: 8px;
   padding: 48px 16px;
   border: 1px dashed var(--hui-border-strong);
-  border-radius: 14px;
+  border-radius: 10px;
   background: transparent;
   color: var(--hui-muted);
   font-size: 13px;

@@ -6,6 +6,7 @@ import (
 	"math"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -207,6 +208,48 @@ func (p SandboxProfile) ValidateResourceLimits() error {
 	return nil
 }
 
+// External sandbox drivers registered at runtime (via runtime.RegisterSandboxProvider)
+// are tracked here so catalog validation and conversation sandbox checks accept
+// them alongside the built-in drivers.
+var (
+	externalSandboxDriversMu sync.RWMutex
+	externalSandboxDrivers   = map[string]struct{}{}
+)
+
+// RegisterExternalSandboxDriver allows an externally registered sandbox driver
+// name in ValidateSandboxAssets and ConversationSandboxDriver.
+func RegisterExternalSandboxDriver(driver string) {
+	key := strings.ToLower(strings.TrimSpace(driver))
+	if key == "" || key == SandboxDriverLocal {
+		return
+	}
+	externalSandboxDriversMu.Lock()
+	externalSandboxDrivers[key] = struct{}{}
+	externalSandboxDriversMu.Unlock()
+}
+
+// UnregisterExternalSandboxDriver removes a previously allowed external driver.
+func UnregisterExternalSandboxDriver(driver string) {
+	key := strings.ToLower(strings.TrimSpace(driver))
+	if key == "" {
+		return
+	}
+	externalSandboxDriversMu.Lock()
+	delete(externalSandboxDrivers, key)
+	externalSandboxDriversMu.Unlock()
+}
+
+func isExternalSandboxDriver(driver string) bool {
+	key := strings.ToLower(strings.TrimSpace(driver))
+	if key == "" {
+		return false
+	}
+	externalSandboxDriversMu.RLock()
+	_, ok := externalSandboxDrivers[key]
+	externalSandboxDriversMu.RUnlock()
+	return ok
+}
+
 // ValidateSandboxAssets checks the sandbox driver and the recipe it needs:
 // docker requires a Dockerfile, native carries only environment variables.
 func ValidateSandboxAssets(v SandboxProfile) error {
@@ -215,7 +258,9 @@ func ValidateSandboxAssets(v SandboxProfile) error {
 	case SandboxDriverLocal:
 		return fmt.Errorf("local 沙箱已移除，请改用 native 沙箱")
 	default:
-		return fmt.Errorf("不支持的沙箱类型 %q", v.Driver)
+		if !isExternalSandboxDriver(v.Driver) {
+			return fmt.Errorf("不支持的沙箱类型 %q", v.Driver)
+		}
 	}
 	if err := v.ValidateResourceLimits(); err != nil {
 		return err
@@ -276,7 +321,7 @@ func ConversationSandboxDriver(driver string) bool {
 	case SandboxDriverDocker, SandboxDriverNative, SandboxDriverSeatbelt, SandboxDriverBwrap:
 		return true
 	default:
-		return false
+		return isExternalSandboxDriver(driver)
 	}
 }
 

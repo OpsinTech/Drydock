@@ -128,3 +128,117 @@ func TestClaudeCodeEndpointOnlyDisablesToolSearchForDeepSeek(t *testing.T) {
 		}
 	}
 }
+
+// TestClaudeCodeCompatibilityBetasFromInvocation covers the per-invocation
+// variant: a runner cannot read the platform's environment, so the opt-in is
+// carried on the invocation itself and must apply without any local env.
+func TestClaudeCodeCompatibilityBetasFromInvocation(t *testing.T) {
+	t.Setenv(claudeCompatibilityBetasEnv, "")
+	for _, tt := range []struct {
+		name, baseURL                       string
+		disableBetas                        bool
+		wantToolSearch, wantDisableBetasEnv string
+	}{
+		{name: "custom gateway with the invocation flag", baseURL: "https://claude.intra/anthropic", disableBetas: true, wantToolSearch: "false", wantDisableBetasEnv: "1"},
+		{name: "custom gateway without the flag", baseURL: "https://claude.intra/anthropic", wantToolSearch: "auto"},
+		{name: "official API with the invocation flag", baseURL: "https://api.anthropic.com", disableBetas: true, wantToolSearch: "auto"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			env := map[string]string{"ENABLE_TOOL_SEARCH": "auto"}
+			BindClaudeCodeEndpointWithCompat(env, tt.baseURL, tt.disableBetas)
+			if env["ENABLE_TOOL_SEARCH"] != tt.wantToolSearch || env["CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS"] != tt.wantDisableBetasEnv {
+				t.Fatalf("base URL %q configured incorrectly: %v", tt.baseURL, env)
+			}
+		})
+	}
+}
+
+// TestConversationCommandStampsClaudeCompatibility makes sure the platform's
+// opt-in reaches a conversation running on a remote runner.
+func TestConversationCommandStampsClaudeCompatibility(t *testing.T) {
+	command := CommandSpec{Argv: []string{"claude", "-p"}, Provider: "claude-code", CredentialBindings: []CredentialBinding{BindClaudeCode}}
+	credentials := RunCredentials{ClaudeCode: ProviderCredential{APIKey: "key", BaseURL: "https://claude.intra"}}
+	t.Setenv(claudeCompatibilityBetasEnv, "1")
+	if got := ConversationCommandFor(command, credentials); !got.Credentials.ClaudeCode.DisableBetas {
+		t.Fatal("the opt-in was not stamped onto the conversation command")
+	}
+	t.Setenv(claudeCompatibilityBetasEnv, "")
+	if got := ConversationCommandFor(command, credentials); got.Credentials.ClaudeCode.DisableBetas {
+		t.Fatal("the flag was stamped without the opt-in")
+	}
+	other := CommandSpec{Argv: []string{"codex"}, Provider: "codex", CredentialBindings: []CredentialBinding{BindCodex}}
+	t.Setenv(claudeCompatibilityBetasEnv, "1")
+	if got := ConversationCommandFor(other, credentials); got.Credentials.ClaudeCode.DisableBetas {
+		t.Fatal("a non-Claude command was stamped")
+	}
+}
+
+// TestClaudeCodeMaxOutputTokensEnvironment covers the per-response cap: Claude
+// Code has no flag for it, so it travels in the environment and only when the
+// resolved value is a plausible token count.
+func TestClaudeCodeMaxOutputTokensEnvironment(t *testing.T) {
+	models := []domain.CLIModel{{ID: "claude-sonnet-4"}, {ID: "capped", MaxOutputTokens: 8192}}
+	if got := ClaudeCodeModelMaxOutputTokens(models, "capped"); got != 8192 {
+		t.Fatalf("resolved %d for a configured model", got)
+	}
+	if got := ClaudeCodeModelMaxOutputTokens(models, "claude-sonnet-4"); got != 0 {
+		t.Fatalf("resolved %d for an unconfigured model", got)
+	}
+	if got := ClaudeCodeModelMaxOutputTokens(models, "unknown"); got != 0 {
+		t.Fatalf("resolved %d for an unknown model", got)
+	}
+	for _, tt := range []struct {
+		name  string
+		limit int64
+		want  string
+	}{
+		{name: "unset", limit: 0, want: ""},
+		{name: "configured", limit: 8192, want: "8192"},
+		{name: "out of range", limit: domain.MaxConfiguredOutputTokens + 1, want: ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			spec, err := providerForKind("claude-code").Prepare(providerInvocation{
+				Executor: domain.ExecutorDefinition{Binary: "claude"},
+				Prompt:   "test",
+				Driver:   "docker",
+				Options:  InvocationOptions{ClaudeMaxOutputTokens: tt.limit},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := spec.environment[ClaudeMaxOutputTokensEnv]; got != tt.want {
+				t.Fatalf("%s = %q, want %q", ClaudeMaxOutputTokensEnv, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestClaudeCodeCompatibilityBetasOptIn covers the operator switch for a
+// self-hosted Anthropic-compatible gateway: the platform cannot recognise such
+// a host, so disabling the beta surface has to be explicit, and it must never
+// touch the official API.
+func TestClaudeCodeCompatibilityBetasOptIn(t *testing.T) {
+	for _, tt := range []struct {
+		name, baseURL                       string
+		optIn                               bool
+		wantToolSearch, wantDisableBetasEnv string
+	}{
+		{name: "custom gateway without the switch", baseURL: "https://claude.intra/anthropic", wantToolSearch: "auto"},
+		{name: "custom gateway with the switch", baseURL: "https://claude.intra/anthropic", optIn: true, wantToolSearch: "false", wantDisableBetasEnv: "1"},
+		{name: "official API with the switch", baseURL: "https://api.anthropic.com", optIn: true, wantToolSearch: "auto"},
+		{name: "default endpoint with the switch", baseURL: "", optIn: true, wantToolSearch: "auto"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.optIn {
+				t.Setenv(claudeCompatibilityBetasEnv, "1")
+			} else {
+				t.Setenv(claudeCompatibilityBetasEnv, "")
+			}
+			env := map[string]string{"ENABLE_TOOL_SEARCH": "auto"}
+			BindClaudeCodeEndpoint(env, tt.baseURL)
+			if env["ENABLE_TOOL_SEARCH"] != tt.wantToolSearch || env["CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS"] != tt.wantDisableBetasEnv {
+				t.Fatalf("base URL %q configured incorrectly: %v", tt.baseURL, env)
+			}
+		})
+	}
+}

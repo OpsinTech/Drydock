@@ -606,6 +606,14 @@ func normalizeCLIModels(models []domain.CLIModel) ([]domain.CLIModel, error) {
 		if model.ContextWindow < 0 || model.ContextWindow > domain.MaxConfiguredContextWindow {
 			return nil, fmt.Errorf("模型 %s 的上下文大小需在 1–%d Token 之间，或留空使用默认值", id, domain.MaxConfiguredContextWindow)
 		}
+		if model.MaxOutputTokens < 0 || model.MaxOutputTokens > domain.MaxConfiguredOutputTokens {
+			return nil, fmt.Errorf("模型 %s 的最大输出长度需在 1–%d Token 之间，或留空使用默认值", id, domain.MaxConfiguredOutputTokens)
+		}
+		// A limit larger than the context cannot be satisfied by any request, so
+		// catch it at save time instead of letting the CLI clamp silently.
+		if model.ContextWindow > 0 && model.MaxOutputTokens > model.ContextWindow {
+			return nil, fmt.Errorf("模型 %s 的最大输出长度不能大于上下文大小", id)
+		}
 		efforts, defaultEffort, err := normalizeCLIModelEfforts(model.Efforts, model.DefaultEffort)
 		if err != nil {
 			return nil, fmt.Errorf("模型 %s：%w", id, err)
@@ -619,7 +627,8 @@ func normalizeCLIModels(models []domain.CLIModel) ([]domain.CLIModel, error) {
 			return nil, fmt.Errorf("模型 %s：%w", id, err)
 		}
 		out = append(out, domain.CLIModel{
-			ID: id, Name: name, ContextWindow: model.ContextWindow, Efforts: efforts, DefaultEffort: defaultEffort,
+			ID: id, Name: name, ContextWindow: model.ContextWindow, MaxOutputTokens: model.MaxOutputTokens,
+			Efforts: efforts, DefaultEffort: defaultEffort,
 			ReasoningEfforts: reasoningEfforts, DiscoveredReasoningEfforts: discoveredEfforts,
 		})
 	}

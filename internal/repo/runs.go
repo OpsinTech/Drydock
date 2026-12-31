@@ -31,7 +31,7 @@ func runFromRow(row runRow) domain.Run {
 		Input: row.Input, ToolCalls: row.ToolCalls,
 		TelemetrySequence: row.TelemetrySequence, LogSequence: row.LogSequence,
 		OwnerInstanceID: row.OwnerInstanceID, Generation: row.Generation,
-		WorkspaceHost: row.WorkspaceHost, WorkspaceRoot: row.WorkspaceRoot, WorkspaceEditorID: row.WorkspaceEditorID,
+		WorkspaceHost: row.WorkspaceHost, RuntimeNodeID: row.RuntimeNodeID, WorkspaceRoot: row.WorkspaceRoot, WorkspaceEditorID: row.WorkspaceEditorID,
 		HumanContext: row.HumanContext, CancelRequested: row.CancelRequested, PauseRequested: row.PauseRequested,
 		SandboxID: row.SandboxID, AdmissionState: row.AdmissionState,
 		ConcurrencyExempt: row.QuotaExempt != nil && *row.QuotaExempt,
@@ -68,6 +68,14 @@ func runFromRow(row runRow) domain.Run {
 }
 
 func runRowValues(run domain.Run) map[string]any {
+	host := strings.TrimSpace(run.WorkspaceHost)
+	runtimeNode := strings.TrimSpace(run.RuntimeNodeID)
+	if runtimeNode == "" {
+		runtimeNode = host
+	}
+	if host == "" {
+		host = runtimeNode
+	}
 	return map[string]any{
 		"id": run.ID, "kind": run.Kind, "workflow_id": run.WorkflowID, "status": run.Status, "revision": run.Revision,
 		"input": run.Input, "human_context": run.HumanContext,
@@ -81,7 +89,7 @@ func runRowValues(run domain.Run) map[string]any {
 		"execution_context": jsonBytes(run.ExecutionContext), "usage_json": jsonBytes(run.Usage),
 		"tool_calls": run.ToolCalls, "telemetry_sequence": run.TelemetrySequence, "log_sequence": run.LogSequence,
 		"owner_instance_id": run.OwnerInstanceID, "lease_until": timePtr(run.LeaseUntil),
-		"execution_generation": run.Generation, "workspace_host": run.WorkspaceHost, "workspace_root": run.WorkspaceRoot,
+		"execution_generation": run.Generation, "workspace_host": host, "runtime_node_id": runtimeNode, "workspace_root": run.WorkspaceRoot,
 		"workspace_cleaned_at":         timePtr(run.WorkspaceCleanedAt),
 		"workspace_cleanup_not_before": timePtr(run.WorkspaceCleanupNotBefore),
 		"workspace_editor_id":          run.WorkspaceEditorID, "workspace_edit_until": timePtr(run.WorkspaceEditUntil),
@@ -187,7 +195,7 @@ func (r *RunsRepo) runSummariesFor(filter domain.AnalyticsFilter, issueID string
 			'collaborationMode', JSON_UNQUOTE(JSON_EXTRACT(snapshot, '$.collaborationMode')), 'status', JSON_UNQUOTE(JSON_EXTRACT(snapshot, '$.status')),
 			'version', JSON_EXTRACT(snapshot, '$.version'), 'publishedRevision', JSON_EXTRACT(snapshot, '$.publishedRevision')) AS snapshot`
 	}
-	if err := q.Select("id", "kind", "workflow_id", "status", "admission_state", "queue_entered_at", "quota_exempt", "cancel_requested", "pause_requested", "human_context", "revision", "SUBSTR(input, 1, 500) AS input", "repository", "repositories", snapshotExpr, "execution_context", "usage_json", "tool_calls", "telemetry_sequence", "log_sequence", "owner_instance_id", "lease_until", "execution_generation", "workspace_host", "workspace_root", "workspace_cleaned_at", "created_at", "updated_at").
+	if err := q.Select("id", "kind", "workflow_id", "status", "admission_state", "queue_entered_at", "quota_exempt", "cancel_requested", "pause_requested", "human_context", "revision", "SUBSTR(input, 1, 500) AS input", "repository", "repositories", snapshotExpr, "execution_context", "usage_json", "tool_calls", "telemetry_sequence", "log_sequence", "owner_instance_id", "lease_until", "execution_generation", "workspace_host", "runtime_node_id", "workspace_root", "workspace_cleaned_at", "created_at", "updated_at").
 		Order("created_at DESC, id DESC").
 		Find(&rows).Error; err != nil {
 		return nil, nil, err
@@ -332,7 +340,7 @@ func (r *RunsRepo) Run(id string) (domain.Run, bool) {
 // nodes, events or artifacts. A missing run is returned as an empty header.
 func (r *RunsRepo) RunHeader(id string) (domain.Run, error) {
 	var row runRow
-	err := r.DB.Select("id", "kind", "workflow_id", "execution_context", "workspace_host", "workspace_root", "workspace_cleaned_at").
+	err := r.DB.Select("id", "kind", "workflow_id", "execution_context", "workspace_host", "runtime_node_id", "workspace_root", "workspace_cleaned_at").
 		Where("id = ?", id).Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return domain.Run{}, nil
@@ -1579,7 +1587,11 @@ func (r *RunsRepo) BindRunWorkspace(runID, instanceID string, generation int, ho
 			return ErrRunLeaseLost
 		}
 		if strings.TrimSpace(current.WorkspaceRoot) != "" {
-			if current.WorkspaceHost == host && current.WorkspaceRoot == root {
+			boundHost := strings.TrimSpace(current.RuntimeNodeID)
+			if boundHost == "" {
+				boundHost = strings.TrimSpace(current.WorkspaceHost)
+			}
+			if boundHost == host && current.WorkspaceRoot == root {
 				bound = false
 				return nil
 			}
@@ -1587,7 +1599,7 @@ func (r *RunsRepo) BindRunWorkspace(runID, instanceID string, generation int, ho
 		}
 		bound = true
 		return tx.Model(&runRow{}).Where("id = ?", runID).Updates(map[string]any{
-			"workspace_host": host, "workspace_root": root,
+			"workspace_host": host, "runtime_node_id": host, "workspace_root": root,
 		}).Error
 	})
 	return bound, err
@@ -1609,7 +1621,7 @@ func (r *RunsRepo) RebindRunWorkspace(runID, instanceID string, generation int, 
 			return ErrRunLeaseLost
 		}
 		return tx.Model(&runRow{}).Where("id = ?", runID).Updates(map[string]any{
-			"workspace_host": host, "workspace_root": root,
+			"workspace_host": host, "runtime_node_id": host, "workspace_root": root,
 		}).Error
 	})
 }

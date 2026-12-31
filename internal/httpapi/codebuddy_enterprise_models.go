@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"agentflow/internal/domain"
 )
@@ -34,10 +35,13 @@ func discoverEnterpriseCodeBuddyModels(ctx context.Context, apiKey, baseURL stri
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	req.Header.Set("X-Api-Key", apiKey)
-	client := *http.DefaultClient
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client := approvalHTTPClientFactory(10 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
+		var policyErr errApprovalPolicyBlocked
+		if errors.As(err, &policyErr) {
+			return nil, policyErr
+		}
 		return nil, codeBuddyEnterpriseCatalogUnavailable{errors.New("无法连接 CodeBuddy 企业服务")}
 	}
 	defer resp.Body.Close()

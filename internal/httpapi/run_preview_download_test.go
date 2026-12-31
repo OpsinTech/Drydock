@@ -32,6 +32,7 @@ func previewDownloadFixture(t *testing.T, store *repo.Store) (http.Handler, doma
 	run := domain.Run{
 		ID: "run-preview-download", Status: "succeeded", WorkspaceCleanedAt: time.Now().UTC(),
 		WorkflowID: "preview-download-sop", Nodes: map[string]*domain.NodeRun{},
+		ExecutionContext: domain.TelemetryContext{ResponsibleUserID: 1},
 		WorkflowSnapshot: domain.WorkflowDefinition{
 			ID: "preview-download-sop", Name: "前端静态站点交付", Version: 1,
 			Preview: &domain.PreviewContract{Enabled: true, Kind: domain.PreviewKindStatic, SourcePath: "dist"},
@@ -189,6 +190,17 @@ func TestPreviewDownloadAPI(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "application/zip" {
 		t.Fatalf("authenticated download: %d %s", rec.Code, rec.Body.String())
+	}
+	otherSigned, err := auth.NewClientFromEnv().SignUser(&auth.User{ID: 2, LoginName: "other-user", AuthTime: time.Now().UTC()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherReq := httptest.NewRequest(http.MethodGet, "/api/runs/"+p.RunID+"/preview/download", nil)
+	otherReq.AddCookie(&http.Cookie{Name: authCookieName, Value: otherSigned})
+	otherRec := httptest.NewRecorder()
+	h.ServeHTTP(otherRec, otherReq)
+	if otherRec.Code != http.StatusForbidden {
+		t.Fatalf("other user download: %d %s", otherRec.Code, otherRec.Body.String())
 	}
 }
 

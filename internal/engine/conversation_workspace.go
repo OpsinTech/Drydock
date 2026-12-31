@@ -183,8 +183,8 @@ func (e *Engine) MaterializeConversationWorkspace(ctx context.Context, id string
 	if err != nil {
 		return err
 	}
+	env.interruptPrewarm()
 	env.nodeMu.Lock()
-	defer env.nodeMu.Unlock()
 	// Same checkout as a LOOP node: the responsible user's Git Token, the
 	// frozen base branch, and a fresh work branch.
 	credentials := env.credentialSnapshot()
@@ -192,12 +192,18 @@ func (e *Engine) MaterializeConversationWorkspace(ctx context.Context, id string
 	ctx = withRunGitCredentials(ctx, credentials)
 	ctx = gitwork.WithSSHKeys(e.withSSHKnownHosts(ctx), credentials.GitSSHKeys)
 	ctx = runtime.WithRepositoryCacheIn(ctx, env.Unwrap())
-	return env.prepareRepositoriesOnce(func() error {
+	err = env.prepareRepositoriesOnce(func() error {
 		if err := prepareRepositories(ctx, env.Workspace(), run.RepositoryContexts()); err != nil {
 			return explainGitAuthFailure(fmt.Errorf("repository checkout: %w", err), len(credentials.GitHTTPCredentials) > 0)
 		}
 		return nil
 	})
+	env.nodeMu.Unlock()
+	if err != nil {
+		return err
+	}
+	e.triggerWorkspacePrewarm(run, env)
+	return nil
 }
 
 // runnerMaterializeBusyWait bounds how long opening a workspace waits for a
@@ -281,7 +287,7 @@ func (e *Engine) ensureConversationWorkspace(ctx context.Context, id, token stri
 			if err := e.restoreOrReuseRemoteConversationCheckpoint(ctx, run); err != nil {
 				return err
 			}
-			return e.repo.RestoreCheckpointWorkspaceBinding(id, token, run.WorkspaceHost, run.WorkspaceRoot, time.Now().UTC())
+			return e.repo.RestoreCheckpointWorkspaceBinding(id, token, run.EffectiveRuntimeNodeID(), run.WorkspaceRoot, time.Now().UTC())
 		}
 		// An uncleaned checkout still belongs to a live instance. Returning
 		// success here used to let the chat start, then fail in
@@ -320,7 +326,7 @@ func (e *Engine) ensureConversationWorkspace(ctx context.Context, id, token stri
 		}
 		// The Runner owns the checkout. A reclaimed LOOP can rebuild its
 		// control-plane staging directory on the worker executing it now.
-		host, root := run.WorkspaceHost, run.WorkspaceRoot
+		host, root := run.EffectiveRuntimeNodeID(), run.WorkspaceRoot
 		if e.ownsRun(run) {
 			host, root = e.workspaceHost, e.sandboxes.Root()
 		} else if !run.IsWorkspace() && e.foreignWorkspaceBind(run) && !e.workspaceBlocked(run) {

@@ -444,11 +444,39 @@ func ApplyAgentCLICredential(kind string, cred ProviderCredential, options Agent
 			modelConfig["attachment"] = true
 			modelConfig["modalities"] = map[string][]string{"input": {"text", "image"}, "output": {"text"}}
 		}
-		if outputLimit, ok := zhipuFlashOutputLimit(baseURL, protocol, model); ok {
-			// OpenCode defaults to 32000 max output tokens. The official Zhipu
-			// endpoint rejects a request above the model's own limit with a
-			// gateway 400, so tell OpenCode both the context and the limit.
-			modelConfig["limit"] = map[string]any{"context": zhipuFlashContext, "output": outputLimit}
+		// The user's saved catalog wins: a self-hosted gateway caps output
+		// below OpenCode's 32000 default, and its own context window may be
+		// smaller than the CLI assumes. OpenCode's limit object requires both
+		// keys, so every branch fills the missing one rather than dropping it.
+		configuredContext, configuredOutput := agentCLIModelLimits(cred.Models, model)
+		zhipuOutput, zhipu := zhipuFlashOutputLimit(baseURL, protocol, model)
+		contextLimit := configuredContext
+		if contextLimit <= 0 {
+			contextLimit = defaultOutputContextFloor
+			if zhipu {
+				contextLimit = zhipuFlashContext
+			}
+		}
+		outputLimit := configuredOutput
+		if outputLimit <= 0 {
+			outputLimit = defaultOpenCodeOutputLimit
+			if zhipu {
+				outputLimit = int64(zhipuOutput)
+			}
+		}
+		// An output larger than the context cannot be satisfied. A configured
+		// context is the truth, so shrink the output; with only an output
+		// configured, widen the assumed context instead of silently lowering
+		// the limit the user asked for.
+		if outputLimit > contextLimit {
+			if configuredContext > 0 {
+				outputLimit = contextLimit
+			} else {
+				contextLimit = outputLimit
+			}
+		}
+		if configuredContext > 0 || configuredOutput > 0 || zhipu {
+			modelConfig["limit"] = map[string]any{"context": contextLimit, "output": outputLimit}
 		}
 		config := map[string]any{
 			"provider": map[string]any{"agentflow": map[string]any{
@@ -506,17 +534,40 @@ func ApplyAgentCLICredential(kind string, cred ProviderCredential, options Agent
 		} else {
 			lines = append(lines, "type = "+strconv.Quote(providerType), "base_url = "+strconv.Quote(baseURL))
 		}
+		// Kimi assumes a 256K window; a self-hosted gateway is usually smaller,
+		// and overstating it lets the CLI fill the context until the server
+		// rejects the request.
+		configuredContext, configuredOutput := agentCLIModelLimits(cred.Models, model)
+		maxContext := int64(262144)
+		if configuredContext > 0 {
+			maxContext = configuredContext
+		}
+		outputLimit := configuredOutput
+		if outputLimit > 0 {
+			// Kimi has no output cap by default; a gateway-side limit that is
+			// smaller than the window has to be declared or the CLI over-asks.
+			if outputLimit > maxContext {
+				if configuredContext > 0 {
+					outputLimit = maxContext
+				} else {
+					maxContext = outputLimit
+				}
+			}
+		}
 		lines = append(lines, "api_key_env = "+strconv.Quote(agentCLIKeyEnv), "",
 			"[models.agentflow]", `provider = "agentflow"`, "model = "+strconv.Quote(model),
-			"max_context_size = 262144")
+			"max_context_size = "+strconv.FormatInt(maxContext, 10))
+		if outputLimit > 0 {
+			lines = append(lines, "max_output_size = "+strconv.FormatInt(outputLimit, 10))
+		}
 		effort := strings.TrimSpace(options.Effort)
 		if err := domain.ValidateAgentEffort(effort, kind); err != nil {
 			return nil, nil, err
 		}
-		if effort != "" {
-			if baseURL != "" {
-				return nil, nil, fmt.Errorf("%s 的第三方网关使用默认思考强度", AgentCLILabel(kind))
-			}
+		// A third-party gateway owns its own thinking defaults; the native
+		// override variable is meaningless there, so the choice degrades to
+		// the gateway default instead of failing the whole turn.
+		if effort != "" && baseURL == "" {
 			// Kimi's native provider applies this override on every turn,
 			// including resumes, without changing the session's saved default.
 			nativeEffort := effort
@@ -552,7 +603,21 @@ func ApplyAgentCLICredential(kind string, cred ProviderCredential, options Agent
 		env["KIMI_DISABLE_TELEMETRY"] = "1"
 	case AgentCLIPi:
 		api := agentCLIPiAPI(protocol)
-		modelConfig := map[string]any{"id": model, "reasoning": true}
+		modelConfig := map[string]any{"id": model}
+		// Pi only tolerates reasoning content when the provider/model is
+		// configured for it. Announcing it unconditionally makes a plain
+		// self-hosted gateway fail on the first turn.
+		if strings.TrimSpace(options.Effort) != "" || agentCLIModelDeclaresReasoning(cred.Models, model) {
+			modelConfig["reasoning"] = true
+		}
+		if configuredContext, configuredOutput := agentCLIModelLimits(cred.Models, model); configuredContext > 0 || configuredOutput > 0 {
+			if configuredContext > 0 {
+				modelConfig["contextWindow"] = configuredContext
+			}
+			if configuredOutput > 0 {
+				modelConfig["maxTokens"] = configuredOutput
+			}
+		}
 		if options.ImageInput {
 			modelConfig["input"] = []string{"text", "image"}
 		}
@@ -566,7 +631,7 @@ func ApplyAgentCLICredential(kind string, cred ProviderCredential, options Agent
 		env[agentCLIKeyEnv] = key
 		env["PI_CODING_AGENT_DIR"] = homeEnv + "/.pi/agent"
 	case AgentCLIDeepSeek:
-		return applyDeepSeekCredential(home, homeEnv, key, baseURL, protocol, model, options, argv)
+		return applyDeepSeekCredential(home, homeEnv, key, baseURL, protocol, model, cred.Models, options, argv)
 	case AgentCLIZCode:
 		return applyZCodeCredential(home, homeEnv, key, baseURL, protocol, model, strings.TrimSpace(options.Effort), argv)
 	default:
@@ -614,6 +679,55 @@ func DSHGatewayModelEfforts(baseURL, model string) []string {
 // alongside the output limit; the value matches the endpoint's documentation.
 const zhipuFlashContext = 131072
 
+// defaultOutputContextFloor is the context OpenCode is told about when a model
+// has only a configured output limit. Its limit object always needs a context,
+// and overstating it only lets the CLI send a prompt the server then rejects.
+const defaultOutputContextFloor = zhipuFlashContext
+
+// defaultOpenCodeOutputLimit is OpenCode's own max-output default, needed when a
+// model has only a configured context window.
+const defaultOpenCodeOutputLimit int64 = 32000
+
+// agentCLIModelLimits returns the context window and output limit the user
+// saved for model. A zero value means "not configured", so each CLI keeps its
+// own default.
+func agentCLIModelLimits(models []domain.CLIModel, model string) (contextWindow, maxOutput int64) {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return 0, 0
+	}
+	for _, candidate := range models {
+		if strings.TrimSpace(candidate.ID) != model {
+			continue
+		}
+		return candidate.ContextWindow, candidate.MaxOutputTokens
+	}
+	return 0, 0
+}
+
+// agentCLIModelDeclaresReasoning reports whether the saved catalog says this
+// model reasons. CLIs that need an explicit flag (Pi) must not claim it for a
+// plain chat model on a self-hosted gateway.
+func agentCLIModelDeclaresReasoning(models []domain.CLIModel, model string) bool {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return false
+	}
+	for _, candidate := range models {
+		if strings.TrimSpace(candidate.ID) != model {
+			continue
+		}
+		if candidate.ReasoningEfforts != nil {
+			return len(*candidate.ReasoningEfforts) > 0
+		}
+		if candidate.DiscoveredReasoningEfforts != nil && len(*candidate.DiscoveredReasoningEfforts) > 0 {
+			return true
+		}
+		return false
+	}
+	return false
+}
+
 // zhipuFlashOutputLimit reports the output-token limit the official Zhipu
 // endpoint enforces for the Flash models whose limit differs from the CLI
 // defaults. Only the official https endpoint over the chat protocol carries
@@ -640,7 +754,7 @@ const dshOfficialDefaultModel = "deepseek-flash"
 
 // applyDeepSeekCredential writes the DeepSeek Harness invocation patch and puts the
 // launcher --patch flags ahead of the profile's own arguments.
-func applyDeepSeekCredential(home AgentCLIHome, homeEnv, key, baseURL, protocol, model string, options AgentCLIOptions, argv []string) ([]string, map[string]string, error) {
+func applyDeepSeekCredential(home AgentCLIHome, homeEnv, key, baseURL, protocol, model string, savedModels []domain.CLIModel, options AgentCLIOptions, argv []string) ([]string, map[string]string, error) {
 	env := map[string]string{dshProjectCredentialKeysEnv: ""}
 	patch := []any{map[string]any{"insert": []map[string]string{
 		{"id": "loopforge-reasoning-stream", "name": dshReasoningModuleURL},
@@ -695,8 +809,15 @@ func applyDeepSeekCredential(home AgentCLIHome, homeEnv, key, baseURL, protocol,
 		env[agentCLIKeyEnv] = key
 		provider := "agentflow"
 		modelConfig := map[string]any{"id": model}
-		// The official Zhipu endpoint enforces a different output limit for each Flash model.
-		if outputLimit, ok := zhipuFlashOutputLimit(baseURL, protocol, model); ok {
+		configuredContext, configuredOutput := agentCLIModelLimits(savedModels, model)
+		if configuredContext > 0 {
+			modelConfig["contextWindow"] = configuredContext
+		}
+		// The user's saved limit wins; the official Zhipu endpoint enforces a
+		// different output limit for each Flash model when nothing is saved.
+		if configuredOutput > 0 {
+			modelConfig["maxTokens"] = configuredOutput
+		} else if outputLimit, ok := zhipuFlashOutputLimit(baseURL, protocol, model); ok {
 			modelConfig["maxTokens"] = outputLimit
 		}
 		if options.ImageInput {

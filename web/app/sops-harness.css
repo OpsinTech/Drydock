@@ -6,7 +6,7 @@
  * Fonts are set with font-family/font-size/font-weight: an `inherit` inside the
  * `font` shorthand invalidates the whole declaration.
  */
-#sopsView.page-view.active { background: var(--hui-surface); color: var(--hui-text); font-family: var(--hui-sans); }
+#sopsView.page-view.active { background: var(--hui-canvas); color: var(--hui-text); font-family: var(--hui-sans); }
 
 /* ---------- Buttons ---------- */
 #sopsView .button {
@@ -20,7 +20,7 @@
   padding: 0 12px;
   gap: 6px;
   border: 1px solid var(--hui-border-strong);
-  border-radius: 7px;
+  border-radius: 6px;
   background: var(--hui-surface);
   color: var(--hui-secondary);
   box-shadow: none;
@@ -36,8 +36,8 @@
 }
 #sopsView .button:hover { transform: none; box-shadow: none; background: var(--hui-canvas); border-color: var(--hui-border-strong); color: var(--hui-text); }
 #sopsView .button:focus-visible { outline: 2px solid color-mix(in srgb, var(--hui-accent) 55%, transparent); outline-offset: 1px; }
-#sopsView .button.primary { background: var(--hui-accent); border-color: var(--hui-accent); color: var(--hui-surface); box-shadow: none; }
-#sopsView .button.primary:hover { background: var(--hui-accent-hover); border-color: var(--hui-accent-hover); color: var(--hui-surface); }
+#sopsView .button.primary { background: var(--hui-accent); border-color: var(--hui-accent); color: var(--hui-on-accent); box-shadow: none; }
+#sopsView .button.primary:hover { background: var(--hui-accent-hover); border-color: var(--hui-accent-hover); color: var(--hui-on-accent); }
 #sopsView .button:disabled { opacity: .45; cursor: not-allowed; }
 
 /* ---------- Heading ---------- */
@@ -50,7 +50,7 @@
   margin: 0 0 18px;
 }
 #sopsView .page-heading > div:first-child { flex: 1 1 auto; min-width: 0; max-width: none !important; }
-#sopsView .page-heading h1 { margin: 0 0 6px; color: var(--hui-text); font-family: var(--hui-sans); font-size: 24px; font-weight: 600; line-height: 1.2; letter-spacing: -.02em; }
+#sopsView .page-heading h1 { margin: 0 0 6px; color: var(--hui-text); font-family: var(--hui-sans); font-size: 20px; font-weight: 600; line-height: 1.3; letter-spacing: -.01em; }
 #sopsView .page-heading h1 + p { max-width: 780px; margin: 0; color: var(--hui-muted); font-size: 13px; line-height: 1.5; }
 #sopsView .page-heading > .heading-actions {
   flex: none;
@@ -75,13 +75,13 @@
   background: var(--hui-soft);
 }
 #sopsView .scope-switch.sliding-tabs[data-sliding-tabs] { border-radius: 9px !important; background: var(--hui-soft) !important; }
-#sopsView .scope-switch.sliding-tabs[data-sliding-tabs] > [data-sliding-indicator] { border: 0; border-radius: 7px; background: var(--hui-surface); box-shadow: var(--hui-ind-shadow); }
+#sopsView .scope-switch.sliding-tabs[data-sliding-tabs] > [data-sliding-indicator] { border: 0; border-radius: 6px; background: var(--hui-surface); box-shadow: var(--hui-ind-shadow); }
 #sopsView .scope-switch button {
   height: 30px;
   padding: 0 12px;
   gap: 6px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 6px;
   background: transparent;
   box-shadow: none;
   color: var(--hui-muted);
@@ -146,7 +146,7 @@
   height: 32px;
   padding: 0 30px 0 11px;
   border: 1px solid var(--hui-border-strong);
-  border-radius: 7px;
+  border-radius: 6px;
   background-color: var(--hui-surface);
   background-image: linear-gradient(45deg, transparent 50%, var(--hui-tertiary) 50%), linear-gradient(135deg, var(--hui-tertiary) 50%, transparent 50%);
   background-position: calc(100% - 15px) 14px, calc(100% - 11px) 14px;
@@ -280,7 +280,7 @@
   min-height: 28px;
   padding: 0 10px;
   border: 1px solid var(--hui-border-strong);
-  border-radius: 7px;
+  border-radius: 6px;
   background: var(--hui-surface);
   box-shadow: none;
   color: var(--hui-secondary);

@@ -178,6 +178,7 @@ func TestDiscoverAssistantModelsReturnsNoPartialListWhenLaterPageFails(t *testin
 }
 
 func TestDiscoverGeminiModelsPaginatesAllPages(t *testing.T) {
+	allowLoopbackEgress(t)
 	var tokens []string
 	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/gemini/v1beta/models" || r.Header.Get("x-goog-api-key") != "fixture-key" || r.URL.Query().Get("pageSize") != "1000" {
@@ -224,6 +225,7 @@ func TestDiscoverGeminiModelsPaginatesAllPages(t *testing.T) {
 }
 
 func TestDiscoverGeminiModelsRejectsRepeatedPageToken(t *testing.T) {
+	allowLoopbackEgress(t)
 	var requests atomic.Int32
 	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)

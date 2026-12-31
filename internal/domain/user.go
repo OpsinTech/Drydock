@@ -358,11 +358,15 @@ func PublicUser(u User) User {
 // saved with the catalog so the family resolves for its owner on any
 // instance and after a restart.
 type CLIModel struct {
-	ID            string            `json:"id"`
-	Name          string            `json:"name,omitempty"`
-	ContextWindow int64             `json:"contextWindow,omitempty"`
-	Efforts       map[string]string `json:"efforts,omitempty"`
-	DefaultEffort string            `json:"defaultEffort,omitempty"`
+	ID            string `json:"id"`
+	Name          string `json:"name,omitempty"`
+	ContextWindow int64  `json:"contextWindow,omitempty"`
+	// MaxOutputTokens is the per-response output cap the CLI should request.
+	// Self-hosted gateways (vLLM and friends) often cap output far below the
+	// context window, so leaving this empty keeps each CLI's own default.
+	MaxOutputTokens int64             `json:"maxOutputTokens,omitempty"`
+	Efforts         map[string]string `json:"efforts,omitempty"`
+	DefaultEffort   string            `json:"defaultEffort,omitempty"`
 	// ReasoningEfforts is the user's override. An empty list permits only the native default.
 	ReasoningEfforts *[]string `json:"reasoningEfforts,omitempty"`
 	// DiscoveredReasoningEfforts is supplied by model discovery and used in automatic mode.
@@ -370,6 +374,11 @@ type CLIModel struct {
 }
 
 const MaxConfiguredContextWindow = 100_000_000
+
+// MaxConfiguredOutputTokens bounds MaxOutputTokens. It matches the context
+// window bound because both are validated per model and any smaller number
+// would reject a configuration that used to be accepted.
+const MaxConfiguredOutputTokens = MaxConfiguredContextWindow
 
 // AgentCLICredential is the personal configuration of one agent CLI. An
 // empty BaseURL means the CLI's official endpoint; Protocol is the wire

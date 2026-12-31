@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"agentflow/internal/domain"
@@ -86,7 +87,29 @@ func (claudeProvider) Prepare(in providerInvocation) (CommandSpec, error) {
 		// too, which is how the platform container runs.
 		spec.environment = map[string]string{"IS_SANDBOX": "1"}
 	}
+	if tokens := in.Options.ClaudeMaxOutputTokens; tokens > 0 && tokens <= domain.MaxConfiguredOutputTokens {
+		// Claude Code reads the per-response cap from its environment; there is
+		// no CLI flag for it.
+		if spec.environment == nil {
+			spec.environment = map[string]string{}
+		}
+		spec.environment[ClaudeMaxOutputTokensEnv] = strconv.FormatInt(tokens, 10)
+	}
 	return spec, nil
+}
+
+// ClaudeMaxOutputTokensEnv is the Claude Code per-response output cap.
+const ClaudeMaxOutputTokensEnv = "CLAUDE_CODE_MAX_OUTPUT_TOKENS"
+
+// ClaudeCodeModelMaxOutputTokens resolves the configured output cap for model.
+// It mirrors CodexModelContextWindow so both CLIs read the same catalog.
+func ClaudeCodeModelMaxOutputTokens(models []domain.CLIModel, model string) int64 {
+	for _, configured := range models {
+		if configured.ID == model {
+			return configured.MaxOutputTokens
+		}
+	}
+	return 0
 }
 
 func (claudeProvider) Protocol(ex domain.ExecutorDefinition, sink EventSink) *protocolAdapter {

@@ -294,6 +294,13 @@ func classifyAssistantFailureText(f domain.AssistantFailure, err error, text str
 		f.Code, f.Phase = "UPSTREAM_UNAVAILABLE", "provider"
 		f.Message = lang.Text("模型服务暂时不可用", "The model provider is temporarily unavailable.")
 		f.Suggestion = lang.Text("请稍后再试，或切换模型服务。", "Try again later or switch to another model provider.")
+	case has("stream ended without finish_reason"):
+		f.Code, f.Phase = "STREAM_INCOMPLETE", "connection"
+		f.Message = lang.Text("模型流式响应异常中断（缺少 finish_reason）", "The model stream ended before returning a finish_reason.")
+		f.Suggestion = lang.Text(
+			"常见原因：沙箱容器访问模型域名被内网网关/认证页拦截（返回了 HTML）、缺少内网 DNS/hosts 解析（可配置 AGENTFLOW_DOCKER_EXTRA_HOSTS / AGENTFLOW_DOCKER_DNS），或代理提前断开 SSE 连接。",
+			"Common causes: a gateway or captive portal intercepted the sandbox request (returning HTML), internal DNS/hosts mapping is missing (configure AGENTFLOW_DOCKER_EXTRA_HOSTS / AGENTFLOW_DOCKER_DNS), or a proxy closed the SSE stream early.",
+		)
 	case has("connection refused", "connection reset", "connection closed", "network interrupted", "network error", "network_error", "no such host", "dial tcp", "tls handshake", "tls: ", "i/o timeout", "broken pipe", "stream disconnected", "econnreset", "econnrefused", "unexpected eof"):
 		f.Code, f.Phase = "NETWORK_ERROR", "connection"
 		f.Message = lang.Text("CLI 与模型服务连接失败或连接中断", "The CLI could not connect to the model provider or the connection dropped.")

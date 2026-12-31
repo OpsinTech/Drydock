@@ -124,7 +124,7 @@ const workflowDraftRequest = "请把已确认的流程存为当前项目的 LOOP
 const draftSnapshot = ({ text, attachments, references }) => JSON.stringify({ text, attachments, references });
 const sidebarWidthKey = "agentflow.sidebarWidth";
 const sidebarLayoutKey = "agentflow.sidebarLayoutVersion";
-const sidebarLayoutVersion = "grasp-reference-v3";
+const sidebarLayoutVersion = "grasp-reference-v4";
 function unreadLabel(count) {
   return uiText(`${count} 条未读`, `${count} unread`);
 }
@@ -149,7 +149,7 @@ function readSidebarWidth() {
   const saved = Number(localStorage.getItem(sidebarWidthKey));
   return sidebarViewport().matchMedia("(min-width:1001px)").matches && saved
     ? Math.round(Math.min(420, Math.max(220, saved)))
-    : 304;
+    : 268;
 }
 function useTitleReveal(sessionId, title, revealId) {
   const lastRevealedId = useRef(null);
@@ -644,7 +644,9 @@ export default function App() {
   // Workspace and localhost addresses in replies open in the side panel's
   // Agent browser: the user's own browser cannot reach the execution machine.
   const [browserRequest, setBrowserRequest] = useState(null);
+  const [ideFileRequest, setIdeFileRequest] = useState(null);
   useEffect(() => setBrowserRequest(null), [chat.activeId]);
+  useEffect(() => setIdeFileRequest(null), [chat.activeId]);
   const openAgentBrowser = useCallback((url) => {
     setBrowserRequest({ id: `${Date.now()}-${Math.random()}`, url });
     setPanelView("browser");
@@ -1298,9 +1300,34 @@ export default function App() {
       chat.setError(uiText("每轮最多引用 12 个对象。", "You can reference up to 12 items per turn."));
       return;
     }
-    setReferences((old) => [...old, ref]);
+    setReferences((old) =>
+      old.some((item) => item.id === ref.id) ? old : [...old, ref],
+    );
     requestAnimationFrame(() => input.current?.focus());
   }
+  const citeWorkspaceFile = useCallback(({ path, line } = {}) => {
+    if (!path || references.length >= 12) return;
+    addElementReference({
+      type: "element",
+      id: `workspace-file:${path}`,
+      name: path.split("/").pop() || path,
+      element: {
+        url: `workspace-file:${path}`,
+        source: line ? `${path}:${line}` : path,
+        selector: path,
+      },
+    });
+  }, [references]);
+  const openWorkspaceFileInIDE = useCallback(({ path, line } = {}) => {
+    if (!path) return;
+    setIdeFileRequest({ id: `${Date.now()}-${Math.random()}`, path, line: line || 1 });
+    setPanelView("ide");
+    setPanel(true);
+  }, []);
+  const ideFileRequestHandled = useCallback(
+    (id) => setIdeFileRequest((current) => (current?.id === id ? null : current)),
+    [],
+  );
   const [sidebarTab, setSidebarTab] = useState("personal");
   const [scheduledGroupMode, setScheduledGroupMode] = useState("task");
   const [collapsedTasks, setCollapsedTasks] = useState({});
@@ -1648,7 +1675,7 @@ export default function App() {
         {status.icon || status.dot ? (
           <span className="session-status" data-session-status={status.state} role="img" aria-label={status.label} title={status.label}>
             {status.icon ? (
-              <HarnessIcon name={status.icon} size={15} motion={status.busy ? "busy" : "idle"} />
+              <HarnessIcon name={status.icon} size={13} motion={status.busy ? "busy" : "idle"} />
             ) : (
               <span className="session-unread-dot" aria-hidden="true" />
             )}
@@ -1731,18 +1758,13 @@ export default function App() {
       style={{ "--sidebar-width": `${sidebarWidth}px` }}
     >
       <header className="brand">
-        <button
-          className="brand-home"
-          onClick={startNewChat}
-          aria-label="LoopForge 首页"
+        <h2
+          className="brand-home sidebar-nav-title"
           inert={!sidebar}
           aria-hidden={!sidebar || undefined}
         >
-          <span className="brand-icon">
-            <HarnessIcon name="workflow" size={20} />
-          </span>
-          <strong>LoopForge</strong>
-        </button>
+          {uiText("AI 工作台", "AI Workbench")}
+        </h2>
         <IconButton
           className="sidebar-toggle"
           data-hover-ink-control=""
@@ -1889,6 +1911,7 @@ export default function App() {
               <Participants session={chat.session} users={chat.users} />
             </>
           ) : null}
+          {chat.session && conversationStarted ? <span className="header-actions-divider" aria-hidden="true" /> : null}
           {conversationStarted && workspaceRunId ? (
             <button
               type="button"
@@ -1962,14 +1985,14 @@ export default function App() {
         >
           <div className="sidebar-create-row">
             <button className="new-chat-button" onClick={startNewChat} title="新对话 · Ctrl/⌘ ⇧ O">
-              <HarnessIcon name="edit" size={17} />
+              <HarnessIcon name="edit" size={15} />
               <span>新对话</span>
             </button>
             <IconButton
               label="搜索会话"
               onClick={() => setDialog({ type: "search" })}
             >
-              <HarnessIcon name="search" size={16} />
+              <HarnessIcon name="search" size={15} />
             </IconButton>
             <div className="menu-anchor">
               <IconButton
@@ -2026,6 +2049,7 @@ export default function App() {
           </div>
           <SlidingTabs
             className="sidebar-bucket-tabs"
+            data-sliding-compact=""
             aria-label={uiText("会话来源分栏", "Conversation source tabs")}
           >
             <button
@@ -3196,6 +3220,10 @@ export default function App() {
           workspaceRunId={workspaceRunId}
           browserRequest={browserRequest}
           onBrowserRequestHandled={browserRequestHandled}
+          ideFileRequest={ideFileRequest}
+          onIdeFileRequestHandled={ideFileRequestHandled}
+          onOpenInIDE={openWorkspaceFileInIDE}
+          onCiteFile={chat.readOnly ? null : citeWorkspaceFile}
           onAddElement={chat.readOnly ? null : addElementReference}
           onPrepareWorkflowDraft={canPrepareWorkflowDraft && !chat.busy && !uploading ? prepareWorkflowDraft : null}
           onClose={() => setPanel(false)}

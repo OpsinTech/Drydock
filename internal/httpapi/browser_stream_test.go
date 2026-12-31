@@ -34,6 +34,18 @@ func TestBrowserStreamPushesFramesAndRunsCommands(t *testing.T) {
 	}))
 	defer page.Close()
 	a, owner, _, outsider, _ := sharedWorkbenchFixture(t)
+	if err := a.repo.PutUser(domain.User{LoginName: "stream-viewer", CodeBuddyAPIKey: "stream-viewer-key"}); err != nil {
+		t.Fatal(err)
+	}
+	viewerUser, _ := a.repo.UserByLoginName("stream-viewer")
+	project, ok := a.repo.Project("workbench")
+	if !ok {
+		t.Fatal("workbench project missing")
+	}
+	project.Members = append(project.Members, domain.ProjectMember{UserID: viewerUser.ID, Role: "viewer"})
+	if err := a.repo.PutProject(project); err != nil {
+		t.Fatal(err)
+	}
 	en := engine.New(a.repo, runtime.NewManager(t.TempDir()))
 	a.deps.engine = en
 	h := &browserHandlers{deps: a.deps}
@@ -141,13 +153,25 @@ func TestBrowserStreamPushesFramesAndRunsCommands(t *testing.T) {
 		}
 	}
 
-	watcher := dial(outsider)
+	watcher := dial(viewerUser)
 	defer watcher.Close()
-	if err := watcher.WriteJSON(domain.BrowserRequest{Operation: "navigate", URL: page.URL + "/outsider"}); err != nil {
+	if err := watcher.WriteJSON(domain.BrowserRequest{Operation: "navigate", URL: page.URL + "/viewer"}); err != nil {
 		t.Fatal(err)
 	}
 	if msg, _ := next(watcher, func(m *browserStreamMessage) bool { return m.Type == "error" }); !strings.Contains(msg.Error, "无权") {
-		t.Fatalf("outsider control: %+v", msg)
+		t.Fatalf("viewer control: %+v", msg)
+	}
+	watcher.Close()
+	viewer = outsider
+	if ws, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/runs/"+r.ID+"/browser/stream", nil); err == nil {
+		_ = ws.Close()
+		t.Fatal("outsider must not dial the browser stream")
+	} else if resp == nil || resp.StatusCode != http.StatusForbidden {
+		var status int
+		if resp != nil {
+			status = resp.StatusCode
+		}
+		t.Fatalf("outsider dial status = %d, err = %v; want 403", status, err)
 	}
 }
 
@@ -188,5 +212,80 @@ func TestBrowserStreamClosesWhenAccountDisabled(t *testing.T) {
 	}
 	if !sawReason {
 		t.Fatal("a disabled account's stream must say why it closed")
+	}
+}
+
+func TestBrowserStreamReadOnlyViewerStaysConnectedOnWriteReject(t *testing.T) {
+	a, _, _, outsider, _ := sharedWorkbenchFixture(t)
+	if err := a.repo.PutUser(domain.User{LoginName: "browser-viewer", CodeBuddyAPIKey: "viewer-test-key"}); err != nil {
+		t.Fatal(err)
+	}
+	viewer, _ := a.repo.UserByLoginName("browser-viewer")
+	project, ok := a.repo.Project("workbench")
+	if !ok {
+		t.Fatal("workbench project missing")
+	}
+	project.Members = append(project.Members, domain.ProjectMember{UserID: viewer.ID, Role: "viewer"})
+	if err := a.repo.PutProject(project); err != nil {
+		t.Fatal(err)
+	}
+	a.deps.engine = engine.New(a.repo, runtime.NewManager(t.TempDir()))
+	h := &browserHandlers{deps: a.deps}
+	router := gin.New()
+	var current domain.User
+	router.GET("/runs/:id/browser/stream", func(c *gin.Context) {
+		c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), requestUserContextKey{}, domainUserToAuth(current)))
+		h.stream(c)
+	})
+	server := httptest.NewServer(router)
+	defer server.Close()
+	streamURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/runs/shared-run/browser/stream"
+
+	current = outsider
+	if ws, resp, err := websocket.DefaultDialer.Dial(streamURL, nil); err == nil {
+		_ = ws.Close()
+		t.Fatal("outsider must not be allowed to open the browser stream")
+	} else if resp == nil || resp.StatusCode != http.StatusForbidden {
+		var status int
+		if resp != nil {
+			status = resp.StatusCode
+		}
+		t.Fatalf("outsider dial status = %d, err = %v; want 403", status, err)
+	}
+
+	current = viewer
+	ws, _, err := websocket.DefaultDialer.Dial(streamURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	readError := func() string {
+		t.Helper()
+		_ = ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+		for {
+			kind, raw, err := ws.ReadMessage()
+			if err != nil {
+				t.Fatalf("stream read: %v", err)
+			}
+			if kind != websocket.TextMessage {
+				continue
+			}
+			var msg browserStreamMessage
+			if json.Unmarshal(raw, &msg) == nil && msg.Type == "error" {
+				return msg.Error
+			}
+		}
+	}
+	if err := ws.WriteJSON(domain.BrowserRequest{Operation: "navigate", URL: "http://localhost:5173/"}); err != nil {
+		t.Fatal(err)
+	}
+	if firstErr := readError(); !strings.Contains(firstErr, "无权") {
+		t.Fatalf("first viewer command error = %q, want 无权", firstErr)
+	}
+	if err := ws.WriteJSON(domain.BrowserRequest{Operation: "reload"}); err != nil {
+		t.Fatal(err)
+	}
+	if secondErr := readError(); !strings.Contains(secondErr, "无权") {
+		t.Fatalf("second viewer command error = %q, want 无权 on same connection", secondErr)
 	}
 }

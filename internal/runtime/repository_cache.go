@@ -16,11 +16,28 @@ import (
 
 var repositoryCacheRoot atomic.Value
 
-// SetRepositoryCacheRoot uses a private host temporary directory. The cache
-// is outside the workspaces and inaccessible to their sandboxes. Namespacing by
-// workspace root keeps repository IDs from different deployments separate.
+// SetRepositoryCacheRoot chooses a persistent private host cache directory.
+// AGENTFLOW_REPO_CACHE_DIR overrides the location; otherwise a sibling
+// .loopforge-repo-cache directory next to workspaceRoot is used so cached repos
+// survive restarts, with a private /tmp fallback when the sibling parent is not
+// writable. Namespacing by workspace root keeps repository IDs from different
+// deployments separate.
 func SetRepositoryCacheRoot(workspaceRoot string) error {
 	repositoryCacheRoot.Store("")
+	if custom := strings.TrimSpace(os.Getenv("AGENTFLOW_REPO_CACHE_DIR")); custom != "" {
+		abs, err := filepath.Abs(custom)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(workspaceRoot) != "" && repositoryCachePathsOverlap(abs, workspaceRoot) {
+			return fmt.Errorf("AGENTFLOW_REPO_CACHE_DIR (%s) must not overlap workspace root (%s)", abs, workspaceRoot)
+		}
+		if err := ensurePrivateRepositoryCacheDir(abs); err != nil {
+			return err
+		}
+		repositoryCacheRoot.Store(abs)
+		return nil
+	}
 	if strings.TrimSpace(workspaceRoot) == "" {
 		return nil
 	}
@@ -28,11 +45,50 @@ func SetRepositoryCacheRoot(workspaceRoot string) error {
 	if err != nil {
 		return err
 	}
-	parent := fmt.Sprintf("/tmp/.loopforge-repository-cache-%d", os.Geteuid())
-	if err := os.Mkdir(parent, 0o700); err != nil && !os.IsExist(err) {
+	parent := filepath.Join(filepath.Dir(workspace), ".loopforge-repo-cache")
+	if err := ensurePrivateRepositoryCacheDir(parent); err != nil {
+		parent = fmt.Sprintf("/tmp/.loopforge-repository-cache-%d", os.Geteuid())
+		if err := ensurePrivateRepositoryCacheDir(parent); err != nil {
+			return err
+		}
+	}
+	scope := sha256.Sum256([]byte(workspace))
+	repositoryCacheRoot.Store(filepath.Join(parent, fmt.Sprintf("%x", scope[:16])))
+	return nil
+}
+
+func repositoryCachePathsOverlap(cacheDir, workspaceDir string) bool {
+	a, err := filepath.Abs(cacheDir)
+	if err != nil {
+		return false
+	}
+	b, err := filepath.Abs(workspaceDir)
+	if err != nil {
+		return false
+	}
+	a = filepath.Clean(seatbeltResolvePath(a))
+	b = filepath.Clean(seatbeltResolvePath(b))
+	if a == b {
+		return true
+	}
+	within := func(child, parent string) bool {
+		rel, err := filepath.Rel(parent, child)
+		if err != nil {
+			return false
+		}
+		return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+	}
+	return within(a, b) || within(b, a)
+}
+
+func ensurePrivateRepositoryCacheDir(dir string) error {
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
 		return err
 	}
-	info, err := os.Lstat(parent)
+	if err := os.Mkdir(dir, 0o700); err != nil && !os.IsExist(err) {
+		return err
+	}
+	info, err := os.Lstat(dir)
 	if err != nil {
 		return err
 	}
@@ -40,8 +96,6 @@ func SetRepositoryCacheRoot(workspaceRoot string) error {
 	if !ok || int(stat.Uid) != os.Geteuid() || !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
 		return fmt.Errorf("repository cache directory must be private and owned by the running user")
 	}
-	scope := sha256.Sum256([]byte(workspace))
-	repositoryCacheRoot.Store(filepath.Join(parent, fmt.Sprintf("%x", scope[:16])))
 	return nil
 }
 

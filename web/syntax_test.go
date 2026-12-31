@@ -518,13 +518,28 @@ const api = async (path, options = {}) => {
 const $ = () => null, setTimeout = () => {}, location = {origin: 'http://localhost'};
 const document = {activeElement: null, querySelectorAll: () => []};
 eval(code.slice(code.indexOf('const CREDENTIAL_GROUPS='), code.indexOf('// 谁能改通用模板')) +
-  ';globalThis.cred={CREDENTIAL_KINDS,CREDENTIAL_GROUPS,kind:credentialKind,get wizard(){return credentialWizard},set wizard(v){credentialWizard=v}};');
+  ';globalThis.cred={CREDENTIAL_KINDS,CREDENTIAL_GROUPS,kind:credentialKind,get wizard(){return credentialWizard},set wizard(v){credentialWizard=v},extraWarning:credentialExtraWarning,limitFields:credentialCatalogLimitFields};');
 const count = (html, needle) => html.split(needle).length - 1;
 
 // Groups list credentials in a fixed order.
 assert.deepEqual(cred.CREDENTIAL_GROUPS.map(g => g.id), ['platform', 'model']);
 assert.deepEqual(cred.CREDENTIAL_KINDS.filter(k => k.group === 'platform').map(k => k.key), ['gitToken', 'gitSshKey', 'gitHttpCredentials']);
 assert.deepEqual(cred.CREDENTIAL_KINDS.filter(k => k.group === 'model').map(k => k.key), ['codeBuddyApiKey', 'codexApiKey', 'claudeCodeApiKey', 'agentCli.opencode', 'agentCli.cursor', 'agentCli.agy', 'agentCli.kimi', 'agentCli.pi', 'agentCli.dsh', 'agentCli.zcode']);
+
+// Claude Code appends /v1/messages itself, so a Base URL ending in /v1 is a
+// warning the user must see before the first conversation fails.
+assert.notEqual(cred.extraWarning(cred.kind('claudeCodeApiKey'), 'https://gw.example/v1'), '');
+assert.match(cred.extraWarning(cred.kind('claudeCodeApiKey'), 'https://gw.example/v1'), /\/v1\/v1\/messages/);
+assert.notEqual(cred.extraWarning(cred.kind('claudeCodeApiKey'), 'https://gw.example/v1/'), '');
+assert.equal(cred.extraWarning(cred.kind('claudeCodeApiKey'), 'https://gw.example'), '');
+assert.equal(cred.extraWarning(cred.kind('claudeCodeApiKey'), ''), '');
+assert.equal(cred.extraWarning(cred.kind('codexApiKey'), 'https://gw.example/v1'), '');
+assert.equal(cred.extraWarning(cred.kind('claudeCodeApiKey'), 'not a url /v1'), '');
+
+// Claude Code can only cap output; Codex only the context window; Kimi both.
+assert.deepEqual(cred.limitFields('claude-code'), {context: false, output: true});
+assert.deepEqual(cred.limitFields('kimi'), {context: true, output: true});
+assert.deepEqual(cred.limitFields('codex'), {context: true, output: false});
 
 // Existing credentials are rows. The add controls own the available types.
 const html = credentialPanelHTML(user);
@@ -1224,14 +1239,15 @@ func TestTAPDImportUI(t *testing.T) {
 		t.Fatal("工作总览 must place 导入 TAPD to the left of 新建需求")
 	}
 	projectGroup := strings.Index(page, `<p>项目</p>`)
-	flowGroup := strings.Index(page, `<p>流程与任务</p>`)
 	agentGroup := strings.Index(page, `<p>Agent 能力</p>`)
 	projectsNav := strings.Index(page, `data-view="projects"`)
-	if flowGroup < 0 || agentGroup <= flowGroup || !strings.Contains(page[flowGroup:agentGroup], `data-view="runs"`) {
-		t.Fatal("运行记录 also needs an entry under 流程与任务 in settings navigation")
+	railStart := strings.Index(page, `id="platformRail"`)
+	sidebarStart := strings.Index(page, `class="platform-sidebar"`)
+	if railStart < 0 || sidebarStart <= railStart || !strings.Contains(page[railStart:sidebarStart], `data-view="runs"`) {
+		t.Fatal("运行记录 must be reachable directly from the primary left rail")
 	}
-	if projectGroup < 0 || !(projectGroup < projectsNav && projectsNav < flowGroup) {
-		t.Fatal("项目配置 must sit under 项目, before 流程与任务")
+	if projectGroup < 0 || agentGroup <= projectGroup || !(projectGroup < projectsNav && projectsNav < agentGroup) {
+		t.Fatal("项目配置 must sit under 项目, before Agent 能力")
 	}
 	js, err := readAppBundle()
 	if err != nil {
@@ -2668,39 +2684,40 @@ func TestCodexStyleLeftMiniRailLayout(t *testing.T) {
 		t.Fatal("#platformRail must sit before .platform-sidebar in DOM")
 	}
 
-	// 2. 日常页面从左侧小栏直达；流程模板、运行记录和定时任务只在设置导航里。
-	for _, view := range []string{"collaboration", "observability", "issues", "approvals", "settings"} {
+	// 2. 高频日常与执行运维入口（工作台、需求、审批、运行、定时、流程、统计）从左侧一级导航栏直达，设置导航不再重复。
+	railNav := page[railIdx:sidebarIdx]
+	for _, view := range []string{"collaboration", "issues", "approvals", "runs", "aiSchedules", "sops", "observability", "settings"} {
 		needle := `data-view="` + view + `"`
-		sub := page[railIdx:sidebarIdx]
-		if !strings.Contains(sub, needle) {
+		if !strings.Contains(railNav, needle) {
 			t.Fatalf("#platformRail must contain %s nav button", needle)
 		}
 	}
-	for _, view := range []string{"sops", "runs", "aiSchedules"} {
+	for _, view := range []string{"sops", "runs", "aiSchedules", "observability"} {
 		needle := `data-view="` + view + `"`
-		if strings.Contains(page[railIdx:sidebarIdx], needle) || !strings.Contains(page[sidebarIdx:], needle) {
-			t.Fatalf("%s must be reachable from the settings navigation only", needle)
+		if strings.Contains(page[sidebarIdx:], needle) {
+			t.Fatalf("settings navigation must not duplicate %s", needle)
 		}
 	}
-	// 图标栏第 2 位仍是统计；需求列表紧跟其后，两者都是日常工作入口。
-	railNav := page[railIdx:sidebarIdx]
+	if strings.Contains(page[sidebarIdx:], `<p>流程与任务</p>`) {
+		t.Fatal("settings navigation must not keep the retired 流程与任务 group")
+	}
 	if !strings.Contains(railNav, `data-view="issues" data-tooltip="需求列表" aria-label="需求列表"`) {
 		t.Fatal("#platformRail must contain the issues entry labelled 需求列表")
 	}
 	if !strings.Contains(railNav, `data-view="observability" data-tooltip="统计" aria-label="统计"`) {
 		t.Fatal("#platformRail observability button must be labelled 统计")
 	}
-	if strings.Index(railNav, `data-view="observability"`) > strings.Index(railNav, `data-view="issues"`) {
-		t.Fatal("统计 must stay before 需求列表 in #platformRail")
+	if !strings.Contains(railNav, `data-view="sops" data-nav-match="flow" data-tooltip="流程模板" aria-label="流程模板"`) {
+		t.Fatal("#platformRail must contain the sops entry labelled 流程模板 with flow match")
 	}
-	if strings.Index(railNav, `data-view="issues"`) > strings.Index(railNav, `data-view="approvals"`) {
-		t.Fatal("需求列表 must sit before 待我确认 in #platformRail")
-	}
-	if strings.Index(railNav, `data-view="observability"`) > strings.Index(railNav, `data-view="approvals"`) {
-		t.Fatal("统计 must sit before 待我确认 in #platformRail")
-	}
-	if strings.Contains(page[sidebarIdx:], `data-view="observability"`) {
-		t.Fatal("settings navigation must not duplicate the 统计 entry")
+	orderedRailViews := []string{"collaboration", "issues", "approvals", "runs", "aiSchedules", "sops", "observability"}
+	prevPos := -1
+	for _, view := range orderedRailViews {
+		pos := strings.Index(railNav, `data-view="`+view+`"`)
+		if pos <= prevPos {
+			t.Fatalf("#platformRail order violated at %s (want collaboration → issues → approvals → runs → aiSchedules → sops → observability)", view)
+		}
+		prevPos = pos
 	}
 	if !strings.Contains(page[sidebarIdx:], `data-view="runners"`) {
 		t.Fatal("settings navigation must contain the runners entry")
@@ -2769,17 +2786,19 @@ func TestCodexStyleLeftMiniRailLayout(t *testing.T) {
 		t.Fatal(err)
 	}
 	appJs := string(appJsBytes)
-	if !strings.Contains(appJs, "const noSidebarViews = ['issues', 'approvals', 'observability'];") {
-		t.Fatal("app.js must hide the sidebar on the rail-only pages: 需求列表, 待我确认, 统计")
+	if !strings.Contains(appJs, "const noSidebarViews = ['issues', 'approvals', 'runs', 'aiSchedules', 'sops', 'flow', 'observability'];") {
+		t.Fatal("app.js must hide the sidebar on the rail-only pages: 需求列表, 待我确认, 运行记录, 定时任务, 流程模板/设计, 统计")
 	}
 	managed := appJs[strings.Index(appJs, "const settingsManagementViews="):]
 	managed = managed[:strings.Index(managed, "\n")]
-	if strings.Contains(managed, "'observability'") {
-		t.Fatal("统计 must not enter settings management mode")
+	for _, view := range []string{"'observability'", "'sops'", "'flow'", "'runs'", "'aiSchedules'"} {
+		if strings.Contains(managed, view) {
+			t.Fatalf("%s is a primary rail view and must not enter settings management mode", view)
+		}
 	}
-	for _, view := range []string{"'sops'", "'runs'", "'aiSchedules'", "'bots'"} {
+	for _, view := range []string{"'settings'", "'projects'", "'bots'", "'agents'", "'runners'"} {
 		if !strings.Contains(managed, view) {
-			t.Fatalf("%s moved into the settings sidebar and must enter settings management mode", view)
+			t.Fatalf("%s lives in the settings sidebar and must enter settings management mode", view)
 		}
 	}
 	if !strings.Contains(appJs, "observability:'统计'") {

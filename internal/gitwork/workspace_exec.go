@@ -56,8 +56,9 @@ func ReadWorkspaceGit(ctx context.Context, dir string, args ...string) ([]byte, 
 	if !HasWorkspaceExecutor(ctx) && (len(args) != 1 || args[0] != "--version") {
 		return RunOfflineWorkspaceGit(ctx, dir, args...)
 	}
+	prefix := []string{"--no-optional-locks"}
 	out, err := RunWorkspaceCommand(ctx, dir, WorkspaceCommand{
-		Args: append([]string{"--no-optional-locks"}, args...), StdoutOnly: true,
+		Args: append(prefix, args...), StdoutOnly: true,
 	})
 	return []byte(out), err
 }

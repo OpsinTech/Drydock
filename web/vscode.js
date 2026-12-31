@@ -15,6 +15,56 @@
   const workbenchTimeLimit = 30000;
   const workbenchSlowNotice = 12000;
   if (embedded) document.body.classList.add('embed');
+  let hostVisible = true;
+  const queuedCommands = [];
+  function runWorkbenchCommand(command, args) {
+    const workbench = window.agentflowIDEWorkbench;
+    if (!workbench?.commands?.executeCommand) {
+      queuedCommands.push({ command, args });
+      return;
+    }
+    const invoke = () => workbench.commands.executeCommand(command, ...args);
+    if (queuedCommands.length) {
+      const pending = queuedCommands.splice(0);
+      Promise.allSettled(pending.map(item => workbench.commands.executeCommand(item.command, ...item.args))).then(invoke).catch(invoke);
+      return;
+    }
+    invoke();
+  }
+  function invokeCommand(command, args = []) {
+    const workbench = window.agentflowIDEWorkbench;
+    return workbench?.commands?.executeCommand?.(command, ...args);
+  }
+  function flushQueuedCommands() {
+    if (!window.agentflowIDEWorkbench?.commands?.executeCommand) return;
+    const pending = queuedCommands.splice(0);
+    for (const item of pending) invokeCommand(item.command, item.args);
+  }
+  window.addEventListener('message', event => {
+    if (event.origin !== location.origin) return;
+    const data = event.data;
+    if (data?.type !== 'agentflow-vscode-host') return;
+    if (data.action === 'visibility') {
+      hostVisible = !!data.visible;
+      runWorkbenchCommand('agentflow.setVisible', [hostVisible]);
+      return;
+    }
+    if (data.action === 'openFile') {
+      const path = String(data.path || '').trim();
+      if (!path) return;
+      const line = Number(data.line);
+      runWorkbenchCommand('agentflow.openFile', [{ path, line: Number.isFinite(line) ? line : 1 }]);
+    }
+  });
+  const initialFile = String(params.get('file') || '').trim();
+  if (initialFile) {
+    const line = Number(params.get('line'));
+    queuedCommands.push({
+      command: 'agentflow.openFile',
+      args: [{ path: initialFile, line: Number.isFinite(line) && line > 0 ? line : 1 }]
+    });
+  }
+
   const toolbar=document.createElement('header');toolbar.className='vscode-toolbar';
   // Like an AI IDE, the workspace is editable whenever the server allows it,
   // also while LOOP agents run; there is no separate "enable edit" step.
@@ -46,7 +96,34 @@
   const copyStatus = document.createElement('span');
   copyStatus.className = 'vscode-location-copy-status';
   copyStatus.setAttribute('role', 'status');
-  locationBar.append(machineName, hostPath, copyPath, copyStatus);
+  const openLocal = document.createElement('button');
+  openLocal.type = 'button';
+  openLocal.className = 'vscode-action vscode-location-open';
+  openLocal.textContent = t('本地打开','Open locally');
+  openLocal.title = t('在本地 VS Code 中打开工作区','Open the workspace in local VS Code');
+  openLocal.hidden = true;
+  openLocal.onclick = () => {
+    const target = hostPath.textContent;
+    if (!target) return;
+    // encodeURI on the whole path escapes the separators too, and leaves a
+    // Windows drive colon doubled up; encode segment by segment and keep the
+    // drive letter intact so vscode://file/ resolves on every platform.
+    const normalized = target.replace(/\\/g, '/').replace(/^\/+/, '');
+    const encoded = normalized
+      .split('/')
+      .map((segment, index) =>
+        (index === 0 && /^[A-Za-z]:$/.test(segment) ? segment : encodeURIComponent(segment)))
+      .join('/');
+    const uri = 'vscode://file/' + encoded;
+    // The workbench runs inside an iframe; navigating our own frame would
+    // strand the panel, so hand the protocol URL to the top window instead.
+    try {
+      (window.top || window).location.href = uri;
+    } catch {
+      location.href = uri;
+    }
+  };
+  locationBar.append(machineName, hostPath, copyPath, openLocal, copyStatus);
   toolbar.after(locationBar);
 
   function paintWorkspaceLocation(info) {
@@ -57,6 +134,8 @@
     machineName.title = machineName.textContent;
     hostPath.textContent = hostPath.title = path;
     hostPath.hidden = copyPath.hidden = !path;
+    const localPath = path && info.location?.kind !== 'platform';
+    openLocal.hidden = !localPath;
     copyStatus.textContent = '';
     locationBar.hidden = !name;
   }
@@ -472,7 +551,7 @@
     window.require.config({
       baseUrl: `${baseUrl}/out`,
       recordStats: true,
-      urlArgs: 'v=native-scm-47',
+      urlArgs: 'v=native-scm-48',
       trustedTypesPolicy: window.trustedTypes?.createPolicy('amdLoader', {
         createScriptURL(value) {
           if (value.startsWith(location.origin) || value.startsWith('/')) return value;
@@ -481,8 +560,8 @@
       }),
       paths
     });
-    await loadAsset(`${baseUrl}/out/vs/workbench/workbench.web.main.nls.js?v=native-scm-47`);
-    await loadAsset(`${baseUrl}/out/vs/workbench/workbench.web.main.js?v=native-scm-47`);
+    await loadAsset(`${baseUrl}/out/vs/workbench/workbench.web.main.nls.js?v=native-scm-48`);
+    await loadAsset(`${baseUrl}/out/vs/workbench/workbench.web.main.js?v=native-scm-48`);
     const workbench = await new Promise((resolve,reject)=>{
       let pending = true;
       let disposable;
@@ -502,6 +581,11 @@
           if (!pending) return;
           pending = false;
           clearTimeout(timer);
+          // Expose the workbench before draining the queue: flushQueuedCommands
+          // resolves commands through window.agentflowIDEWorkbench, so an early
+          // "open in IDE" click or ?file= param would otherwise be dropped.
+          window.agentflowIDEWorkbench = workbench;
+          flushQueuedCommands();
           resolve(workbench);
         } catch (err) { fail(err); }
       },fail);
@@ -549,7 +633,8 @@
           'window.commandCenter': true,
           'workbench.layoutControl.enabled': true,
           'workbench.tips.enabled': false,
-          'files.autoSave': 'off',
+          'files.autoSave': 'afterDelay',
+          'files.autoSaveDelay': 1200,
           'editor.readOnly': workspaceReadOnly,
           'git.enabled': false,
           'scm.alwaysShowRepositories': true,
@@ -562,8 +647,8 @@
           'agentflow.repositories': repositories
         },
         productConfiguration: {
-          nameShort: 'LoopForge VS Code',
-          nameLong: 'LoopForge VS Code',
+          nameShort: 'Drydock VS Code',
+          nameLong: 'Drydock VS Code',
           applicationName: 'agentflow-vscode',
           dataFolderName: '.agentflow-vscode',
           version: '1.91.1',

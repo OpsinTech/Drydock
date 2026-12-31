@@ -32,21 +32,27 @@ type Engine struct {
 	conversationSaves   sync.Map // background save token -> context.CancelFunc
 	// workspaceFacts are the latest facts an execution machine reported
 	// per run, read where the engine used to inspect its own workspace copy.
-	workspaceFacts map[string]domain.RunnerWorkspaceFacts
-	cloudPool      CloudRunnerPool
-	execLocks      keyedLocks
-	nodeExecMu     sync.Mutex
-	nodeExecs      map[string]map[string]nodeExecution
-	subMu          sync.Mutex
-	subs           map[string]map[chan domain.Run]struct{}
-	runnerTaskMu   sync.Mutex
-	runnerTaskSubs map[string]map[chan struct{}]struct{}
-	instanceID     string
-	workspaceHost  string
-	leaseTTL       time.Duration
-	executeRuns    bool
-	draining       bool
-	claimKick      chan struct{}
+	workspaceFacts      map[string]domain.RunnerWorkspaceFacts
+	cloudPool           CloudRunnerPool
+	execLocks           keyedLocks
+	nodeExecMu          sync.Mutex
+	nodeExecs           map[string]map[string]nodeExecution
+	subMu               sync.Mutex
+	subs                map[string]map[chan domain.Run]struct{}
+	runnerTaskMu        sync.Mutex
+	runnerTaskSubs      map[string]map[chan struct{}]struct{}
+	instanceID          string
+	workspaceHost       string
+	leaseTTL            time.Duration
+	executeRuns         bool
+	draining            bool
+	claimKick           chan struct{}
+	imagePrebuildMu     sync.Mutex
+	imagePrebuildSkipMu sync.Mutex
+	imagePrebuildSkip   map[string]time.Time
+	prewarmSem          chan struct{}
+	repoSyncMu          sync.Mutex
+	repoSyncAuthSkip    map[string]time.Time
 
 	// MergeIntoBranch creates or reuses a Gongfeng MR from source→target and
 	// merges it (merge commit, source branch kept). Scheduled LOOP uses this
@@ -98,17 +104,19 @@ type Engine struct {
 
 	WorkspaceActive              func(domain.Run) bool
 	WorkspaceCheckpointTransport func(context.Context, domain.Run, domain.RunnerWorkspaceRequest) (domain.RunnerWorkspaceResponse, error)
+	NodeControlTransport         NodeControlTransportFunc
 	SelectSOPSandbox             func(context.Context, SOPSandboxSelection) string
 	GenerateSOPWorkBranch        func(context.Context, SOPWorkBranchRequest) (string, error)
 	ResolveGitCommitIdentity     func(ctx context.Context, userID int64, cred domain.GitHTTPCredentialSecret) (name, email string)
 	maintenanceOnce              sync.Once
+	maintenanceWG                sync.WaitGroup
 }
 
 var ErrExecutionDisabled = errors.New("run execution is disabled on this instance")
 
 func New(s *repo.Store, sm *runtime.Manager) *Engine {
 	host, _ := os.Hostname()
-	e := &Engine{repo: s, sandboxes: sm, runner: runtime.NewExecutorRunner(), running: map[string]context.CancelFunc{}, runEnvs: map[string]*runEnvironment{}, workspaceFacts: map[string]domain.RunnerWorkspaceFacts{}, subs: map[string]map[chan domain.Run]struct{}{}, runnerTaskSubs: map[string]map[chan struct{}]struct{}{}, instanceID: fmt.Sprintf("%s-%d", host, os.Getpid()), workspaceHost: host, leaseTTL: 30 * time.Second, executeRuns: true, claimKick: make(chan struct{}, 1), obsKick: make(chan struct{}, 1)}
+	e := &Engine{repo: s, sandboxes: sm, runner: runtime.NewExecutorRunner(), running: map[string]context.CancelFunc{}, runEnvs: map[string]*runEnvironment{}, workspaceFacts: map[string]domain.RunnerWorkspaceFacts{}, subs: map[string]map[chan domain.Run]struct{}{}, runnerTaskSubs: map[string]map[chan struct{}]struct{}{}, instanceID: fmt.Sprintf("%s-%d", host, os.Getpid()), workspaceHost: host, leaseTTL: 30 * time.Second, executeRuns: true, claimKick: make(chan struct{}, 1), obsKick: make(chan struct{}, 1), prewarmSem: make(chan struct{}, 2)}
 	return e
 }
 
@@ -154,10 +162,41 @@ func (e *Engine) StartMaintenance(ctx context.Context) {
 		ctx = context.Background()
 	}
 	e.maintenanceOnce.Do(func() {
-		go e.reclaimSandboxes()
-		go e.sandboxSweep(ctx)
-		go e.observationFlushLoop(ctx)
+		spawn := func(fn func()) {
+			e.maintenanceWG.Add(1)
+			go func() {
+				defer e.maintenanceWG.Done()
+				fn()
+			}()
+		}
+		spawn(e.reclaimSandboxes)
+		spawn(func() { e.sandboxSweep(ctx) })
+		spawn(func() { e.observationFlushLoop(ctx) })
+		if e.executes() && runtime.RepositoryCacheRoot() != "" {
+			spawn(func() { e.startRepositoryCacheSync(ctx) })
+		}
+		if e.executes() && e.sandboxes != nil {
+			spawn(func() { e.startImagePrebuild(ctx) })
+		}
 	})
+}
+
+// StopMaintenance waits for the background loops started by StartMaintenance
+// to exit after their context is cancelled, bounded by ctx.
+func (e *Engine) StopMaintenance(ctx context.Context) {
+	done := make(chan struct{})
+	go func() {
+		e.maintenanceWG.Wait()
+		close(done)
+	}()
+	if ctx == nil {
+		<-done
+		return
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
 }
 
 func (e *Engine) ConfigureExecution(instanceID, workspaceHost string, ttl time.Duration, enabled bool) {
@@ -168,6 +207,8 @@ func (e *Engine) ConfigureExecution(instanceID, workspaceHost string, ttl time.D
 	}
 	if strings.TrimSpace(workspaceHost) != "" {
 		e.workspaceHost = strings.TrimSpace(workspaceHost)
+	} else if !enabled {
+		e.workspaceHost = ""
 	}
 	if ttl > 0 {
 		e.leaseTTL = ttl

@@ -1,0 +1,120 @@
+# syntax=docker/dockerfile:1
+# Intranet image overlay: adds the CLIs the published image does not bundle, so
+# an air-gapped installation never has to reach npm or vendor installer hosts at
+# runtime.
+#
+# The base image already ships Codex, DeepSeek Harness (dsh), wecom-cli and
+# CodeBuddy. Everything else (Claude Code, OpenCode, Pi, Kimi, and optionally
+# Antigravity and Cursor) is installed here, at build time, into /usr/local/bin.
+# Runtime CLI preparation probes PATH first and reuses what it finds
+# (internal/runtime/conversation_sandbox.go), so a baked binary is picked up
+# without any platform configuration.
+#
+# Build (from the repository root, with a registry mirror inside the intranet):
+#   docker build -f deploy/Dockerfile.intranet \
+#     --build-arg BASE_IMAGE=registry.intra/tencent/loopforge:0.4.6 \
+#     --build-arg NPM_REGISTRY=https://registry.npmmirror.com \
+#     -t registry.intra/tencent/loopforge:0.4.6-intranet .
+#
+# Install a CLI the platform cannot download without egress? Prefer mirroring it
+# into the build network. Cursor and Antigravity are behind generic install
+# scripts with no checksum, so they stay opt-in.
+
+ARG BASE_IMAGE=ghcr.io/tencent/loopforge:0.4.6
+FROM ${BASE_IMAGE}
+
+# NPM_REGISTRY: when non-empty every install is pointed at this registry, which
+# is what a build inside the intranet needs. Leave empty to use the image's npm
+# default (only useful when the builder has public egress).
+ARG NPM_REGISTRY=
+# Pinned versions. Anything left empty resolves to the latest release the
+# registry offers, which trades reproducibility for "it installs at all".
+# CLAUDE_CODE_VERSION must stay aligned with ClaudeCodeVersion in
+# internal/runtime/claude_install.go: the runtime installer and this overlay
+# otherwise disagree on which build the platform expects.
+ARG CLAUDE_CODE_VERSION=2.1.326
+# Every npm CLI is pinned so a rebuild reproduces the same toolchain; override any
+# of them with --build-arg when the mirror lags a release.
+ARG OPENCODE_PACKAGE=opencode-ai@1.19.6
+ARG PI_PACKAGE=@earendil-works/pi-coding-agent@1.10.0
+ARG KIMI_PACKAGE=@moonshot-ai/kimi-code@2.10.1
+# Both download from vendor installer scripts that are unreachable from an
+# air-gapped builder, so they are off by default.
+ARG INSTALL_AGY=0
+ARG INSTALL_CURSOR=0
+# Directory the platform and sandboxes share for runtime CLI installs. Baked
+# script installers must honour it, because compose sets HOME to a data
+# directory and `~/.local/bin` would land outside PATH.
+ARG CONVERSATION_CLI_DIR=/opt/loopforge/conversation-cli
+
+USER root
+
+# One layer, so the npm cache never reaches the final image.
+RUN --mount=type=cache,target=/root/.npm \
+    set -eu; \
+    set -- -g --no-audit --no-fund; \
+    if [ -n "${NPM_REGISTRY}" ]; then set -- "$@" "--registry=${NPM_REGISTRY}"; fi; \
+    if [ -n "${CLAUDE_CODE_VERSION}" ]; then \
+        set -- "$@" "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"; \
+    else \
+        set -- "$@" "@anthropic-ai/claude-code"; \
+    fi; \
+    for pkg in "${OPENCODE_PACKAGE}" "${PI_PACKAGE}" "${KIMI_PACKAGE}"; do \
+        if [ -n "${pkg}" ]; then set -- "$@" "${pkg}"; fi; \
+    done; \
+    npm install "$@"
+
+# Antigravity and Cursor install through shell installers. HOME decides where
+# they land, so point it at the shared CLI directory (a real directory, not a
+# link: the installers resolve `~/.local/bin` themselves) and expose the result
+# through /usr/local/bin, which is already on PATH inside sandboxes.
+RUN set -eu; \
+    if [ "${INSTALL_AGY}" = "1" ]; then \
+        export HOME="${CONVERSATION_CLI_DIR}"; \
+        mkdir -p "${CONVERSATION_CLI_DIR}/.local/bin"; \
+        curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 120 \
+            -o /tmp/agy-install.sh "https://antigravity.google/cli/install.sh"; \
+        bash -o pipefail /tmp/agy-install.sh; \
+        rm -f /tmp/agy-install.sh; \
+    fi; \
+    if [ "${INSTALL_CURSOR}" = "1" ]; then \
+        export HOME="${CONVERSATION_CLI_DIR}"; \
+        mkdir -p "${CONVERSATION_CLI_DIR}/.local/bin"; \
+        curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 120 \
+            -o /tmp/cursor-install.sh "https://cursor.com/install"; \
+        bash -o pipefail /tmp/cursor-install.sh; \
+        rm -f /tmp/cursor-install.sh; \
+    fi; \
+    for name in agy cursor-agent; do \
+        src="${CONVERSATION_CLI_DIR}/.local/bin/${name}"; \
+        if [ -x "${src}" ]; then ln -sfn "${src}" "/usr/local/bin/${name}"; fi; \
+    done; \
+    chmod -R a+rX "${CONVERSATION_CLI_DIR}" 2>/dev/null || true
+
+# ZCode ships as a standalone binary. Drop it into the build context (or a
+# vendor mirror) and uncomment to bake it:
+#   COPY vendor/zcode /usr/local/bin/zcode
+#   RUN chmod 0755 /usr/local/bin/zcode
+
+# Build-time verification. Every check runs with a throwaway HOME so a CLI that
+# writes state during `--version` cannot leave configuration behind, and the
+# version probe falls back to `--help` because a few CLIs exit non-zero there.
+RUN set -eu; \
+    export HOME=/tmp/loopforge-cli-verify; \
+    mkdir -p "${HOME}"; \
+    missing=""; \
+    for name in codex dsh codebuddy claude opencode pi kimi; do \
+        if ! command -v "${name}" >/dev/null 2>&1; then missing="${missing} ${name}"; continue; fi; \
+        if ! "${name}" --version >/dev/null 2>&1 && ! "${name}" --help >/dev/null 2>&1; then \
+            echo "ERROR: ${name} is on PATH but does not run" >&2; exit 1; \
+        fi; \
+    done; \
+    if [ "${INSTALL_AGY}" = "1" ] && ! command -v agy >/dev/null 2>&1; then missing="${missing} agy"; fi; \
+    if [ "${INSTALL_CURSOR}" = "1" ] && ! command -v cursor-agent >/dev/null 2>&1; then missing="${missing} cursor-agent"; fi; \
+    rm -rf "${HOME}"; \
+    if [ -n "${missing}" ]; then echo "ERROR: missing CLIs:${missing}" >&2; exit 1; fi; \
+    echo "intranet image: all requested CLIs are present"
+
+# Same entrypoint as the base image; repeated so the overlay is self-describing.
+EXPOSE 8080
+ENTRYPOINT ["/app/bin/agentflow"]

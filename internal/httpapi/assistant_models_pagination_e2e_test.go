@@ -14,6 +14,7 @@ import (
 // through the real discovery client against a paginating upstream, so a
 // regression in either layer that reintroduces truncation is caught end to end.
 func TestE2EAssistantModelsPaginatesRealUpstream(t *testing.T) {
+	allowLoopbackEgress(t)
 	h, owner := workbenchFixture(t)
 	var requests int
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

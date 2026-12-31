@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/engine"
 
 	"github.com/gin-gonic/gin"
 )
@@ -46,11 +47,16 @@ func (h *browserHandlers) browser(c *gin.Context) {
 	if !decode(c, &req) {
 		return
 	}
-	if !browserReadOperations[req.Operation] && !h.canControl(c.Request, run, user.ID) {
+	readOnly := browserReadOperations[req.Operation] && !req.Ensure
+	if !readOnly && !h.canControl(c.Request, run, user.ID) {
 		c.JSON(403, gin.H{"error": "无权操作该任务的浏览器"})
 		return
 	}
-	if !browserReadOperations[req.Operation] {
+	if readOnly && (run.IsPersonalWorkspace() || authRequired()) && !h.canView(c.Request, run, user.ID) {
+		c.JSON(403, gin.H{"error": "无权查看该任务的浏览器"})
+		return
+	}
+	if !readOnly {
 		h.touchWorkspace(run.ID)
 	}
 	payload, opErr := h.dispatch(c.Request.Context(), run, req)
@@ -73,30 +79,19 @@ func browserRequestTimeout(req domain.BrowserRequest) time.Duration {
 	return 15 * time.Second
 }
 
+func (h *browserHandlers) runnerTransport() engine.RunnerRequestFunc {
+	if h.runnerControls == nil {
+		return engine.UnavailableRunnerTransport
+	}
+	return h.runnerControls.requestWorkspace
+}
+
 // dispatch reaches the browser wherever the run's workspace lives and returns
 // its state JSON plus the operation error, if any.
 func (h *browserHandlers) dispatch(ctx context.Context, run domain.Run, req domain.BrowserRequest) (json.RawMessage, string) {
 	ctx, cancel := context.WithTimeout(ctx, browserRequestTimeout(req))
 	defer cancel()
-	var (
-		response domain.RunnerWorkspaceResponse
-		err      error
-	)
-	switch {
-	case h.engine.RunExecutionRunner(run) != "":
-		if h.runnerControls == nil {
-			return browserReason("执行端未连接"), ""
-		}
-		request, requestErr := h.engine.BrowserWorkspaceRequest(run, &req)
-		if requestErr != nil {
-			return browserReason(requestErr.Error()), ""
-		}
-		response, err = h.runnerControls.requestWorkspace(ctx, h.engine.RunExecutionRunner(run), request)
-	case h.engine.WorkspaceRemoteHost(run):
-		response, err = h.engine.ForwardBrowserRequest(ctx, run, &req)
-	default:
-		response = h.engine.HandleBrowserRequest(ctx, run, &req)
-	}
+	response, err := h.engine.RuntimeForWithTransport(run, h.runnerTransport()).Browser(ctx, run, &req)
 	if response.Code == runnerPreviewBusyCode {
 		return browserReason(response.Error), response.Error
 	}
@@ -148,11 +143,38 @@ func (h *browserHandlers) canControl(r *http.Request, run domain.Run, userID int
 	if h.isPlatformAdmin(r) {
 		return true
 	}
-	project, ok := h.repo.Project(run.ExecutionContext.ProjectID)
-	if !ok {
-		return false
+	return h.workspaceControlAllowed(run, userID)
+}
+
+func (h *browserHandlers) canView(r *http.Request, run domain.Run, userID int64) bool {
+	if run.IsPersonalWorkspace() {
+		return userID > 0 && userID == run.ExecutionContext.ResponsibleUserID
 	}
-	if project.OwnerID == userID || project.OwnerID == 0 && len(project.Members) == 0 {
+	if mainBotWorkspaceRun(r.Context()) == run.ID {
+		return true
+	}
+	if h.isPlatformAdmin(r) {
+		return true
+	}
+	return h.workspaceViewAllowed(run, userID)
+}
+
+// workspaceControlAllowed applies the same project-resolution and owner
+// fallback rules as runWriteGuard for a non-personal workspace. It is safe to
+// call without a request so long-lived streams can re-verify access.
+func (h *browserHandlers) workspaceControlAllowed(run domain.Run, userID int64) bool {
+	if run.IsPersonalWorkspace() {
+		return userID > 0 && userID == run.ExecutionContext.ResponsibleUserID
+	}
+	_, projectID := h.runProjectID(run)
+	if projectID == "" {
+		return userID > 0 && userID == run.ExecutionContext.ResponsibleUserID
+	}
+	project, ok := h.repo.Project(projectID)
+	if !ok {
+		return userID > 0 && userID == run.ExecutionContext.ResponsibleUserID
+	}
+	if project.OwnerID == userID || (project.OwnerID == 0 && len(project.Members) == 0) {
 		return true
 	}
 	for _, member := range project.Members {
@@ -161,4 +183,48 @@ func (h *browserHandlers) canControl(r *http.Request, run domain.Run, userID int
 		}
 	}
 	return false
+}
+
+// workspaceViewAllowed reports whether userID may read the run's browser and
+// workspace previews: same project-resolution and owner fallback as
+// workspaceControlAllowed, except any project member (including viewers) is
+// allowed.
+func (h *browserHandlers) workspaceViewAllowed(run domain.Run, userID int64) bool {
+	if run.IsPersonalWorkspace() {
+		return userID > 0 && userID == run.ExecutionContext.ResponsibleUserID
+	}
+	_, projectID := h.runProjectID(run)
+	if projectID == "" {
+		return userID > 0 && userID == run.ExecutionContext.ResponsibleUserID
+	}
+	project, ok := h.repo.Project(projectID)
+	if !ok {
+		return userID > 0 && userID == run.ExecutionContext.ResponsibleUserID
+	}
+	if project.OwnerID == userID || (project.OwnerID == 0 && len(project.Members) == 0) {
+		return true
+	}
+	for _, member := range project.Members {
+		if member.UserID == userID {
+			return true
+		}
+	}
+	return false
+}
+
+// runProjectID resolves the project for a run using the execution context, a
+// linked issue, or the frozen workflow association. The bool is true when any
+// project association exists on the run.
+func (h *browserHandlers) runProjectID(run domain.Run) (present bool, projectID string) {
+	issueProject := ""
+	if issue, ok := h.repo.Issue(run.ExecutionContext.IssueID); ok {
+		issueProject = issue.ProjectID
+	}
+	projectID = domain.RunProjectID(run, issueProject)
+	present = projectID != ""
+	if projectID == "" && run.ID != "" {
+		projectID, _ = h.repo.RunWorkflowProjectID(run.ID)
+		present = projectID != ""
+	}
+	return present, projectID
 }

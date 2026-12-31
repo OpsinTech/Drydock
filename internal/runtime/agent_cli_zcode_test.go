@@ -472,3 +472,34 @@ func TestZCodeTranslatorFailureDetails(t *testing.T) {
 		t.Fatalf("garbage: %v", lines)
 	}
 }
+
+func TestCleanupZCodeCredentialFilesWorkspaceRelativeHome(t *testing.T) {
+	workspace := t.TempDir()
+	homeDir := filepath.Join(workspace, "custom-home")
+	if err := os.MkdirAll(homeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ApplyAgentCLICredential(AgentCLIZCode, ProviderCredential{APIKey: "k"}, AgentCLIOptions{Model: "m"}, AgentCLIHome{Base: workspace, Rel: "custom-home"}, homeDir, []string{"zcode"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(zcodeKeyFiles(t, homeDir)); got != 1 {
+		t.Fatalf("key files before cleanup = %d, want 1", got)
+	}
+	if err := CleanupZCodeCredentialFiles(nil, workspace, CommandSpec{Provider: AgentCLIZCode, PrivateHome: false, environment: map[string]string{"HOME": homeDir}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(zcodeKeyFiles(t, homeDir)); got != 0 {
+		t.Fatalf("key files after cleanup = %d, want 0", got)
+	}
+
+	outside := t.TempDir()
+	if _, _, err := ApplyAgentCLICredential(AgentCLIZCode, ProviderCredential{APIKey: "k"}, AgentCLIOptions{Model: "m"}, HostAgentCLIHome(outside), outside, []string{"zcode"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CleanupZCodeCredentialFiles(nil, workspace, CommandSpec{Provider: AgentCLIZCode, PrivateHome: false, environment: map[string]string{"HOME": outside}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(zcodeKeyFiles(t, outside)); got != 1 {
+		t.Fatalf("outside workspace HOME key files = %d, want 1", got)
+	}
+}

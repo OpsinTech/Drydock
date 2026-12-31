@@ -145,25 +145,30 @@ func (d deps) workflowVisible(wf domain.WorkflowDefinition, allowedProjects map[
 }
 
 var guardedRunWrites = map[string]bool{
-	"/api/runs/:id":                    true,
-	"/api/runs/:id/approve":            true,
-	"/api/runs/:id/reject":             true,
-	"/api/runs/:id/retry":              true,
-	"/api/runs/:id/decline-retry":      true,
-	"/api/runs/:id/cancel":             true,
-	"/api/runs/:id/pause":              true,
-	"/api/runs/:id/resume":             true,
-	"/api/runs/:id/refresh-sop":        true,
-	"/api/runs/:id/pass":               true,
-	"/api/runs/:id/eval":               true,
-	"/api/runs/:id/eval/apply":         true,
-	"/api/runs/:id/workspace/takeover": true,
-	"/api/runs/:id/workspace/release":  true,
-	"/api/runs/:id/workspace/restore":  true,
-	"/api/runs/:id/workspace/file":     true,
-	"/api/runs/:id/workspace/terminal": true,
-	"/api/runs/:id/preview/backend":    true,
-	"/api/runs/:id/preview":            true,
+	"/api/runs/:id":                      true,
+	"/api/runs/:id/approve":              true,
+	"/api/runs/:id/reject":               true,
+	"/api/runs/:id/retry":                true,
+	"/api/runs/:id/decline-retry":        true,
+	"/api/runs/:id/cancel":               true,
+	"/api/runs/:id/pause":                true,
+	"/api/runs/:id/resume":               true,
+	"/api/runs/:id/refresh-sop":          true,
+	"/api/runs/:id/pass":                 true,
+	"/api/runs/:id/eval":                 true,
+	"/api/runs/:id/eval/apply":           true,
+	"/api/runs/:id/signals":              true,
+	"/api/runs/:id/workspace/takeover":   true,
+	"/api/runs/:id/workspace/release":    true,
+	"/api/runs/:id/workspace/restore":    true,
+	"/api/runs/:id/workspace/file":       true,
+	"/api/runs/:id/workspace/mkdir":      true,
+	"/api/runs/:id/workspace/rename":     true,
+	"/api/runs/:id/workspace/terminal":   true,
+	"/api/runs/:id/preview/backend":      true,
+	"/api/runs/:id/preview":              true,
+	"/api/runs/:id/preview/detect":       true,
+	"/api/runs/:id/preview/session/:sid": true,
 
 	"/api/runs/:id/preview/sites/:site/backend": true,
 }
@@ -199,9 +204,11 @@ func (d deps) runWriteGuard() gin.HandlerFunc {
 			issueProject = issue.ProjectID
 		}
 		projectID := domain.RunProjectID(run, issueProject)
-		if projectID == "" && authRequired() && (path == "/api/runs/:id/preview" || strings.HasPrefix(path, "/api/runs/:id/preview/")) {
-			if stored, ok := d.repo.PreviewByRun(id); ok {
-				projectID = strings.TrimSpace(stored.ProjectID)
+		if projectID == "" && authRequired() && !run.IsPersonalWorkspace() {
+			if path == "/api/runs/:id/preview" || strings.HasPrefix(path, "/api/runs/:id/preview/") {
+				if stored, ok := d.repo.PreviewByRun(id); ok {
+					projectID = strings.TrimSpace(stored.ProjectID)
+				}
 			}
 			if projectID == "" {
 				projectID, err = d.repo.RunWorkflowProjectID(id)
@@ -219,7 +226,7 @@ func (d deps) runWriteGuard() gin.HandlerFunc {
 						c.Abort()
 						return
 					}
-				} else if path != "/api/runs/:id/preview" && path != "/api/runs/:id/preview/download" && authRequired() && !d.isPlatformAdmin(c.Request) {
+				} else if authRequired() && !d.isPlatformAdmin(c.Request) {
 					if user, ok := d.requestUser(c.Request, true); ok && run.ExecutionContext.ResponsibleUserID != user.ID {
 						c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "只有项目成员、项目 Owner 或平台管理员可以查看该项目的内容"})
 						return
@@ -228,6 +235,13 @@ func (d deps) runWriteGuard() gin.HandlerFunc {
 			}
 			c.Next()
 			return
+		}
+		if projectID == "" && !run.IsPersonalWorkspace() && authRequired() && !d.isPlatformAdmin(c.Request) {
+			user, ok := d.requestUser(c.Request, true)
+			if !ok || user.ID <= 0 || run.ExecutionContext.ResponsibleUserID != user.ID {
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "只有项目成员、项目 Owner 或平台管理员可以操作该项目的内容"})
+				return
+			}
 		}
 		if !d.requireProjectWriter(c, projectID) {
 			c.Abort()

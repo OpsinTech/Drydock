@@ -24,13 +24,17 @@
   }
   function strip() {
     if (!inside(loc.pathname)) return;
-    replace.call(h, h.state, "", (loc.pathname.slice(root.length) || "/") + loc.search + loc.hash);
+    try {
+      replace.call(h, h.state, "", (loc.pathname.slice(root.length) || "/") + loc.search + loc.hash);
+    } catch (e) {}
   }
   function restore() {
     pending = false;
     booting = false;
     if (!inside(loc.pathname)) {
-      replace.call(h, h.state, "", root + loc.pathname + loc.search + loc.hash);
+      try {
+        replace.call(h, h.state, "", root + loc.pathname + loc.search + loc.hash);
+      } catch (e) {}
     }
   }
   function later() {

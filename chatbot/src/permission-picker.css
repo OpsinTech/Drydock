@@ -37,11 +37,11 @@
 }
 
 [data-theme="dark"] .permission-menu {
-  --permission-surface: #141417;
-  --permission-ink: #ededf0;
-  --permission-secondary: #a1a1aa;
-  --permission-line: #36363e;
-  --permission-hover: rgb(237 237 240 / .055);
+  --permission-surface: #161b24;
+  --permission-ink: #edf1f7;
+  --permission-secondary: #8b96a8;
+  --permission-line: #252e3d;
+  --permission-hover: rgb(237 241 247 / .06);
   --permission-accent: #ff8a65;
   box-shadow: 0 12px 36px rgb(0 0 0 / .28), 0 2px 6px rgb(0 0 0 / .16);
 }

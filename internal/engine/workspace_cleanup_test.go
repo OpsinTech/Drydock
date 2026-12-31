@@ -3,6 +3,8 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -160,5 +162,92 @@ func TestCompletedConversationSavesBeforeReclamationEvenWhenNotArchived(t *testi
 	got, _ = s.RunState(r.ID)
 	if got.WorkspaceCleanedAt.IsZero() {
 		t.Fatal("archived workspace was never reclaimed")
+	}
+}
+
+func TestRunWorkspaceFactsPrefersDurableDBOverStaleCache(t *testing.T) {
+	t.Parallel()
+	store, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.Close)
+	e := New(store, runtime.NewManager(t.TempDir()))
+
+	const runID = "facts-db-over-cache"
+	cachedFacts := domain.RunnerWorkspaceFacts{Frontend: false, FrontendEvidence: "stale"}
+	e.recordWorkspaceFacts(runID, &domain.RunnerTaskOutputs{Facts: &cachedFacts})
+	if got, ok := e.RunWorkspaceFacts(runID); !ok || got.Frontend || got.FrontendEvidence != "stale" {
+		t.Fatalf("cache fallback=%+v ok=%v", got, ok)
+	}
+
+	task := domain.RunnerTask{
+		ID:       "rt-facts-db",
+		RunnerID: "runner-facts",
+		Provider: "terminal",
+		RunID:    runID,
+		Status:   domain.RunnerTaskSuccess,
+		Outputs:  &domain.RunnerTaskOutputs{Facts: &domain.RunnerWorkspaceFacts{Frontend: true, FrontendEvidence: "fresh"}},
+	}
+	if err := store.PutRunnerTask(task); err != nil {
+		t.Fatal(err)
+	}
+
+	got, ok := e.RunWorkspaceFacts(runID)
+	if !ok || !got.Frontend || got.FrontendEvidence != "fresh" {
+		t.Fatalf("db facts not preferred over stale cache: %+v ok=%v", got, ok)
+	}
+}
+
+func TestForeignChildWorkspaceNotLocallyReclaimed(t *testing.T) {
+	t.Parallel()
+	store, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.Close)
+	e := New(store, runtime.NewManager(t.TempDir()))
+	e.ConfigureExecution("inst-local", "local-host", 30*time.Second, true)
+
+	parent := domain.Run{
+		ID:            "parent-foreign",
+		Status:        "succeeded",
+		WorkspaceHost: "other-host",
+		WorkspaceRoot: "/other/workspaces/parent-foreign",
+	}
+	if err := store.PutRun(parent); err != nil {
+		t.Fatal(err)
+	}
+	child := domain.Run{
+		ID:     "child-foreign",
+		Status: "succeeded",
+		ExecutionContext: domain.TelemetryContext{
+			WorkspaceRunID: parent.ID,
+		},
+		Nodes: map[string]*domain.NodeRun{},
+	}
+	if err := store.PutRun(child); err != nil {
+		t.Fatal(err)
+	}
+	if !e.foreignWorkspaceBind(child) {
+		t.Fatal("expected foreignWorkspaceBind(child) to be true")
+	}
+	wsDir := e.sandboxes.RunWorkspace(child.ID)
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(wsDir, "keep.txt")
+	if err := os.WriteFile(sentinel, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	e.cleanupWorkspace(child, time.Now().UTC())
+
+	if _, err := os.Stat(sentinel); err != nil {
+		t.Fatalf("foreign child workspace sentinel removed: %v", err)
+	}
+	got, _ := store.RunState(child.ID)
+	if !got.WorkspaceCleanedAt.IsZero() {
+		t.Fatalf("foreign child workspace marked cleaned: %v", got.WorkspaceCleanedAt)
 	}
 }

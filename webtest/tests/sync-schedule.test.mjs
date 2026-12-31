@@ -482,13 +482,13 @@ test('AI schedule navigation separates existing tasks and preserves editor kind 
     { id: 'ai-other', projectId: 'other-project', name: 'Other AI job', skipDispatch: true, assistantPrompt: 'Other project', intervalSec: 3600 }
   ];
   app.router.get('/api/schedule-jobs', tasks);
-  assert.equal(app.document.querySelector('.rail-btn[data-view="aiSchedules"]'), null, '定时任务 lives in the settings sidebar, not the rail');
-  app.document.querySelector('#configurationNav .nav[data-view="aiSchedules"]').click();
+  assert.equal(app.document.querySelector('#configurationNav .nav[data-view="aiSchedules"]'), null, '定时任务 lives on the primary rail, not the settings sidebar');
+  app.document.querySelector('.rail-btn[data-view="aiSchedules"]').click();
   await settle(4);
   assert.equal(app.evaluate('state.currentView'), 'aiSchedules');
   assert.equal(app.window.location.hash, '#/aiSchedules');
-  assert.equal(app.document.body.classList.contains('no-sidebar'), false);
-  assert.equal(app.document.body.classList.contains('management-mode'), true);
+  assert.equal(app.document.body.classList.contains('no-sidebar'), true);
+  assert.equal(app.document.body.classList.contains('management-mode'), false);
   assert.match(app.document.querySelector('#aiScheduleJobList').textContent, /Existing AI job/);
   assert.doesNotMatch(app.document.querySelector('#aiScheduleJobList').textContent, /Existing trigger|Other AI job/);
   assert.equal(app.document.querySelector('#scheduleJobCount').textContent, '已启用');

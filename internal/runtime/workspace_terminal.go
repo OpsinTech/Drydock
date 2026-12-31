@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -25,17 +26,24 @@ type TerminalPool struct {
 	sessions map[string]*workspaceTerminal
 }
 type workspaceTerminal struct {
-	mu      sync.Mutex
-	scope   string
-	file    *os.File
-	cmd     *exec.Cmd
-	home    string
-	output  []byte
-	exited  bool
-	timer   *time.Timer
-	done    chan struct{}
-	release func()
-	once    sync.Once
+	mu             sync.Mutex
+	scope          string
+	file           *os.File
+	cmd            *exec.Cmd
+	home           string
+	output         []byte
+	exited         bool
+	processExited  atomic.Bool
+	timer          *time.Timer
+	done           chan struct{}
+	release        func()
+	once           sync.Once
+	notify         chan struct{}
+	streamActive   bool
+	streamID       uint64
+	streamReplaced chan struct{}
+	expiresAt      time.Time
+	closeFn        func()
 }
 type TerminalResult struct {
 	ID     string `json:"id"`
@@ -125,16 +133,16 @@ func (p *TerminalPool) HandleSandboxWithGit(ctx context.Context, sandbox Sandbox
 }
 
 func (p *TerminalPool) handle(scope string, req domain.WorkspaceTerminalRequest, release func(), openCommand func() (*exec.Cmd, string, error)) (TerminalResult, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	ttl, err := terminalTTL(req)
 	if err != nil {
 		return TerminalResult{}, err
 	}
+	p.mu.Lock()
 	if p.sessions == nil {
 		p.sessions = map[string]*workspaceTerminal{}
 	}
 	if req.Operation == "open" {
+		defer p.mu.Unlock()
 		count := 0
 		for _, s := range p.sessions {
 			if s.scope == scope {
@@ -159,9 +167,10 @@ func (p *TerminalPool) handle(scope string, req domain.WorkspaceTerminalRequest,
 			return TerminalResult{}, err
 		}
 		id := hex.EncodeToString(random)
-		s := &workspaceTerminal{scope: scope, file: file, cmd: cmd, home: home, done: make(chan struct{}), release: release}
+		s := &workspaceTerminal{scope: scope, file: file, cmd: cmd, home: home, done: make(chan struct{}), release: release, notify: make(chan struct{}, 1), expiresAt: req.ExpiresAt}
 		p.sessions[id] = s
-		s.timer = time.AfterFunc(ttl, func() { p.close(id) })
+		s.closeFn = func() { p.close(id) }
+		s.timer = time.AfterFunc(ttl, s.closeFn)
 		go func() {
 			defer close(s.done)
 			buf := make([]byte, 8192)
@@ -173,6 +182,7 @@ func (p *TerminalPool) handle(scope string, req domain.WorkspaceTerminalRequest,
 						s.output = []byte("\r\n[输出过多，较早内容已省略]\r\n")
 					}
 					s.output = append(s.output, buf[:n]...)
+					s.signalStream()
 					s.mu.Unlock()
 				}
 				if err != nil {
@@ -180,61 +190,243 @@ func (p *TerminalPool) handle(scope string, req domain.WorkspaceTerminalRequest,
 				}
 			}
 		}()
-		go func() { cmd.Wait(); s.mu.Lock(); s.exited = true; s.mu.Unlock(); s.stop() }()
+		go func() {
+			cmd.Wait()
+			s.processExited.Store(true)
+			s.mu.Lock()
+			s.exited = true
+			s.signalStream()
+			s.mu.Unlock()
+			s.stop()
+		}()
 		return TerminalResult{ID: id}, nil
 	}
 	s := p.sessions[req.ID]
 	if s == nil || s.scope != scope {
+		p.mu.Unlock()
 		return TerminalResult{}, fmt.Errorf("终端已关闭或无权访问")
 	}
-	s.timer.Reset(ttl)
+	if s.streamActive {
+		s.resetExpiryTimer()
+	} else {
+		s.timer.Reset(ttl)
+	}
 	switch req.Operation {
 	case "read":
 		s.mu.Lock()
 		result := TerminalResult{ID: req.ID, Data: append([]byte(nil), s.output...), Exited: s.exited}
 		s.output = nil
 		s.mu.Unlock()
+		stopSession := false
 		if result.Exited {
 			select {
 			case <-s.done:
 				delete(p.sessions, req.ID)
-				s.timer.Stop()
+				if s.timer != nil {
+					s.timer.Stop()
+				}
+				stopSession = true
 			default:
 				result.Exited = false
 			}
 		}
+		p.mu.Unlock()
+		if stopSession {
+			s.stop()
+		}
 		return result, nil
 	case "input":
 		if len(req.Data) > 32768 {
+			p.mu.Unlock()
 			return TerminalResult{}, fmt.Errorf("终端输入过长")
 		}
+		file := s.file
+		id := req.ID
+		p.mu.Unlock()
 		written := make(chan error, 1)
-		go func() { _, err := s.file.Write([]byte(req.Data)); written <- err }()
+		go func() { _, err := file.Write([]byte(req.Data)); written <- err }()
 		select {
 		case err := <-written:
 			if err != nil {
 				return TerminalResult{}, err
 			}
 		case <-time.After(2 * time.Second):
-			s.stop()
+			p.close(id)
 			return TerminalResult{}, fmt.Errorf("终端输入超时，连接已关闭")
 		}
-
 	case "resize":
-		if err := pty.Setsize(s.file, terminalSize(req)); err != nil {
+		file := s.file
+		p.mu.Unlock()
+		if err := pty.Setsize(file, terminalSize(req)); err != nil {
 			return TerminalResult{}, err
 		}
 	case "close":
 		delete(p.sessions, req.ID)
-		s.timer.Stop()
+		if s.timer != nil {
+			s.timer.Stop()
+		}
+		p.mu.Unlock()
 		s.stop()
 	default:
+		p.mu.Unlock()
 		return TerminalResult{}, fmt.Errorf("未知终端操作")
 	}
 	return TerminalResult{ID: req.ID}, nil
 }
+
+// AttachStream registers a WebSocket stream on a terminal opened with the
+// same scope. While a stream is attached, the 15s HTTP-poll expiry timer is
+// stopped; an ExpiresAt from the editor lease still ends the shell. detach is
+// idempotent: it drops the last holder to a short grace window instead of
+// killing the PTY, so a websocket drop or reconnect keeps the shell (and its
+// scrollback) alive; an explicit "close" op still destroys it immediately.
+func (p *TerminalPool) AttachStream(scope, id string) (notify <-chan struct{}, done <-chan struct{}, replaced <-chan struct{}, detach func(), ok bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	s := p.sessions[id]
+	if s == nil || s.scope != scope {
+		return nil, nil, nil, nil, false
+	}
+	s.mu.Lock()
+	if s.streamActive && s.streamReplaced != nil {
+		close(s.streamReplaced)
+	}
+	s.streamReplaced = make(chan struct{})
+	replacedCh := s.streamReplaced
+	s.streamID++
+	s.streamActive = true
+	myID := s.streamID
+	s.timer.Stop()
+	if !s.expiresAt.IsZero() {
+		s.resetExpiryTimerLocked()
+	}
+	s.mu.Unlock()
+	var once sync.Once
+	return s.notify, s.done, replacedCh, func() {
+		once.Do(func() {
+			stopOutsideLock := false
+			p.mu.Lock()
+			if p.sessions[id] != s {
+				p.mu.Unlock()
+				return
+			}
+			s.mu.Lock()
+			if s.streamID != myID {
+				s.mu.Unlock()
+				p.mu.Unlock()
+				return
+			}
+			s.streamActive = false
+			doneClosed := false
+			select {
+			case <-s.done:
+				doneClosed = true
+			default:
+			}
+			if s.exited || doneClosed {
+				if len(s.output) == 0 && doneClosed {
+					delete(p.sessions, id)
+					s.timer.Stop()
+					s.mu.Unlock()
+					p.mu.Unlock()
+					s.stop()
+					return
+				}
+				s.mu.Unlock()
+				// Process exited but buffered output or reader goroutine still needs bounded grace.
+				grace := terminalStreamGrace
+				if !s.expiresAt.IsZero() {
+					left := time.Until(s.expiresAt) - time.Second
+					if left <= 0 {
+						delete(p.sessions, id)
+						s.timer.Stop()
+						p.mu.Unlock()
+						s.stop()
+						return
+					}
+					if left < grace {
+						grace = left
+					}
+				}
+				s.timer.Stop()
+				s.timer.Reset(grace)
+				p.mu.Unlock()
+				return
+			}
+			s.mu.Unlock()
+			// No stream is left but the shell is still running: hold it for a
+			// grace window so a reconnect resumes the same PTY.
+			grace := terminalStreamGrace
+			if !s.expiresAt.IsZero() {
+				left := time.Until(s.expiresAt) - time.Second
+				if left <= 0 {
+					delete(p.sessions, id)
+					s.timer.Stop()
+					stopOutsideLock = true
+				} else {
+					if left < grace {
+						grace = left
+					}
+					s.timer.Stop()
+					s.timer.Reset(grace)
+				}
+			} else {
+				s.timer.Stop()
+				s.timer.Reset(grace)
+			}
+			p.mu.Unlock()
+			if stopOutsideLock {
+				s.stop()
+			}
+		})
+	}, true
+}
+
+// resetExpiryTimer re-arms the expiry timer for an attached stream. The 15s
+// HTTP-poll deadline does not apply while a stream holds the terminal, but an
+// editor lease that carries ExpiresAt still ends the shell on time.
+func (s *workspaceTerminal) resetExpiryTimer() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.resetExpiryTimerLocked()
+}
+
+func (s *workspaceTerminal) resetExpiryTimerLocked() {
+	if s.closeFn == nil {
+		return
+	}
+	if s.expiresAt.IsZero() {
+		s.timer.Stop()
+		return
+	}
+	left := time.Until(s.expiresAt) - time.Second
+	if left <= 0 {
+		s.timer.Stop()
+		go s.closeFn()
+		return
+	}
+	s.timer.Stop()
+	s.timer.Reset(left)
+}
+
+// signalStream must be called with s.mu held. It coalesces output bursts into
+// one notification; readers drain all buffered output before the next read.
+func (s *workspaceTerminal) signalStream() {
+	if s.notify == nil {
+		return
+	}
+	select {
+	case s.notify <- struct{}{}:
+	default:
+	}
+}
+
+// terminalStreamGrace is how long a PTY outlives its last websocket stream so a
+// reconnect (or an HTTP-poll fallback) can pick the same shell back up.
+const terminalStreamGrace = 15 * time.Second
+
 func terminalTTL(req domain.WorkspaceTerminalRequest) (time.Duration, error) {
-	ttl := 15 * time.Second
+	ttl := terminalStreamGrace
 	if !req.ExpiresAt.IsZero() {
 		left := time.Until(req.ExpiresAt) - time.Second
 		if left <= 0 {
@@ -259,15 +451,41 @@ func terminalSize(req domain.WorkspaceTerminalRequest) *pty.Winsize {
 }
 func (s *workspaceTerminal) stop() {
 	s.once.Do(func() {
-		fg, _ := unix.IoctlGetInt(int(s.file.Fd()), unix.TIOCGPGRP)
-		// Closing the controlling PTY also hangs up the foreground process group.
-		syscall.Kill(-s.cmd.Process.Pid, syscall.SIGHUP)
-		s.file.Close()
-		time.Sleep(100 * time.Millisecond)
-		if fg > 0 {
-			syscall.Kill(-fg, syscall.SIGKILL)
+		fg := -1
+		if s.file != nil {
+			// Use SyscallConn instead of Fd(): Fd() switches the PTY into
+			// blocking mode, which can prevent Close from waking the reader
+			// goroutine's netpoll Read.
+			if conn, err := s.file.SyscallConn(); err == nil {
+				_ = conn.Control(func(fd uintptr) {
+					if v, err := unix.IoctlGetInt(int(fd), unix.TIOCGPGRP); err == nil {
+						fg = v
+					}
+				})
+			}
+			// Closing the controlling PTY also hangs up the foreground process group.
 		}
-		syscall.Kill(-s.cmd.Process.Pid, syscall.SIGKILL)
+		pid := 0
+		if s.cmd != nil && s.cmd.Process != nil {
+			pid = s.cmd.Process.Pid
+		}
+		// Never signal a PID that cmd.Wait() has already reaped: after reap the
+		// PID can be reused by an unrelated process group.
+		if !s.processExited.Load() && pid > 1 {
+			_ = syscall.Kill(-pid, syscall.SIGHUP)
+		}
+		if s.file != nil {
+			s.file.Close()
+		}
+		if !s.processExited.Load() && pid > 1 {
+			time.Sleep(100 * time.Millisecond)
+			if !s.processExited.Load() {
+				if fg > 1 {
+					_ = syscall.Kill(-fg, syscall.SIGKILL)
+				}
+				_ = syscall.Kill(-pid, syscall.SIGKILL)
+			}
+		}
 		if s.release != nil {
 			s.release()
 		}
@@ -276,21 +494,33 @@ func (s *workspaceTerminal) stop() {
 }
 func (p *TerminalPool) close(id string) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if s := p.sessions[id]; s != nil {
+	s := p.sessions[id]
+	if s != nil {
 		delete(p.sessions, id)
+		if s.timer != nil {
+			s.timer.Stop()
+		}
+	}
+	p.mu.Unlock()
+	if s != nil {
 		s.stop()
 	}
 }
 func (p *TerminalPool) CloseScope(scope string) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	var stopping []*workspaceTerminal
 	for id, s := range p.sessions {
 		if s.scope == scope {
 			delete(p.sessions, id)
-			s.timer.Stop()
-			s.stop()
+			if s.timer != nil {
+				s.timer.Stop()
+			}
+			stopping = append(stopping, s)
 		}
+	}
+	p.mu.Unlock()
+	for _, s := range stopping {
+		s.stop()
 	}
 }
 

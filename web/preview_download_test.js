@@ -9,7 +9,7 @@ function extract(name) {
   return (code.slice(start - 6, start) === 'async ' ? 'async ' : '') + code.slice(start, end);
 }
 
-const previewBackendLogic = ['previewSiteLink', 'activePreviewSite', 'previewBackendState'].map(extract).join('\n');
+const previewBackendLogic = ['previewSiteLink', 'activePreviewSite', 'previewBackendState', 'previewIframeSandbox'].map(extract).join('\n');
 const previewBindings = [previewBackendLogic, ...['bindPreviewPane', 'syncPreviewPickerTheme', 'bindDesignReference'].map(extract)].join('\n');
 
 async function testDownload({status = 200, type = 'application/zip', message = ''} = {}) {

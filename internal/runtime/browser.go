@@ -155,6 +155,74 @@ func BrowserDeviceScale() string {
 
 func dockerBrowserContainerName(base string) string { return base + "-browser" }
 
+// browserSidecarLimits returns resource limits for the browser sidecar. When
+// the sandbox has configured memory/CPU/pids limits, the sidecar gets a
+// bounded share so a runaway Chromium cannot starve the host.
+func browserSidecarLimits(limits dockerSandboxLimits) []string {
+	var args []string
+	if limits.cpuMillicores != 0 {
+		args = append(args, "--cpus", fmt.Sprintf("%d.%03d", limits.cpuMillicores/1000, limits.cpuMillicores%1000))
+	}
+	if limits.memoryBytes != 0 {
+		args = append(args, "--memory", strconv.FormatInt(limits.memoryBytes, 10))
+	}
+	if limits.pids != 0 {
+		args = append(args, "--pids-limit", strconv.FormatInt(limits.pids, 10))
+	} else {
+		args = append(args, "--pids-limit", "512")
+	}
+	return args
+}
+
+// browserSidecarUserSpec mirrors the main container's non-root mapping: when
+// the host runs non-root and the browser image defaults to root, run the
+// sidecar as the host uid/gid so files under /workspace/.agentflow/browser
+// stay removable without root.
+func browserSidecarUserSpec(ctx context.Context, image string) string {
+	if os.Geteuid() == 0 {
+		return ""
+	}
+	out, err := exec.CommandContext(ctx, "docker", "image", "inspect", "--format", "{{.Config.User}}", image).CombinedOutput()
+	if err != nil {
+		return ""
+	}
+	user, _, _ := strings.Cut(strings.TrimSpace(string(out)), ":")
+	if user == "" || user == "root" || user == "0" {
+		return fmt.Sprintf("%d:%d", os.Geteuid(), os.Getegid())
+	}
+	return ""
+}
+
+// dockerBrowserStale reports whether an existing browser sidecar can no longer
+// serve the current sandbox container: the main container was restarted or
+// recreated with a new network namespace, so a sidecar started earlier sharing
+// the old namespace cannot be reached at 127.0.0.1:8931.
+func dockerBrowserStale(ctx context.Context, mainName, browserName string) bool {
+	format := "{{.State.Running}}|{{.State.StartedAt}}"
+	mainOut, err := exec.CommandContext(ctx, "docker", "inspect", "-f", format, mainName).Output()
+	if err != nil {
+		return true
+	}
+	browserOut, err := exec.CommandContext(ctx, "docker", "inspect", "-f", format, browserName).Output()
+	if err != nil {
+		return true
+	}
+	mainParts := strings.SplitN(strings.TrimSpace(string(mainOut)), "|", 2)
+	browserParts := strings.SplitN(strings.TrimSpace(string(browserOut)), "|", 2)
+	if len(mainParts) != 2 || len(browserParts) != 2 {
+		return true
+	}
+	if mainParts[0] != "true" || browserParts[0] != "true" {
+		return true
+	}
+	mainStarted, parseErr1 := time.Parse(time.RFC3339Nano, mainParts[1])
+	browserStarted, parseErr2 := time.Parse(time.RFC3339Nano, browserParts[1])
+	if parseErr1 != nil || parseErr2 != nil {
+		return false
+	}
+	return browserStarted.Before(mainStarted)
+}
+
 func configuredBrowserImage() string {
 	if image := strings.TrimSpace(os.Getenv("AGENTFLOW_BROWSER_IMAGE")); image != "" {
 		return image
@@ -183,6 +251,16 @@ func browserImageName() (string, error) {
 		return "", err
 	}
 	return "agentflow-browser-" + hex.EncodeToString(h.Sum(nil))[:16], nil
+}
+
+// BrowserImageCached reports whether the run browser sidecar image is already
+// present locally.
+func BrowserImageCached(ctx context.Context) bool {
+	if !dockerAvailable() {
+		return false
+	}
+	image, err := browserImageName()
+	return err == nil && strings.TrimSpace(image) != "" && dockerImageExists(ctx, image)
 }
 
 // EnsureBrowserImage pulls the release sidecar or builds a source checkout's
@@ -227,6 +305,13 @@ func EnsureBrowserImage(ctx context.Context) (string, error) {
 		}
 	}
 	args := []string{"build", "-t", image}
+	extraHosts, err := dockerSandboxExtraHosts()
+	if err != nil {
+		return "", err
+	}
+	for _, entry := range extraHosts {
+		args = append(args, "--add-host", entry)
+	}
 	if registry := strings.TrimSpace(os.Getenv("AGENTFLOW_BROWSER_NPM_REGISTRY")); registry != "" {
 		args = append(args, "--build-arg", "NPM_REGISTRY="+registry)
 	}
@@ -263,20 +348,44 @@ func (s *dockerSandbox) ensureBrowser(ctx context.Context, runID string, sink Ev
 	if err != nil {
 		return domain.MCPServerDefinition{}, err
 	}
+	if s.isClosed() {
+		return domain.MCPServerDefinition{}, ErrSandboxClosed
+	}
 	name := dockerBrowserContainerName(s.name)
 	out, inspectErr := exec.CommandContext(ctx, "docker", "inspect", "-f", "{{.State.Running}}|{{.Config.Image}}|{{index .Config.Labels \""+browserRunLabel+"\"}}", name).Output()
-	if inspectErr != nil || strings.TrimSpace(string(out)) != "true|"+image+"|"+runID {
+	if inspectErr != nil || strings.TrimSpace(string(out)) != "true|"+image+"|"+runID || dockerBrowserStale(ctx, s.name, name) {
 		_ = exec.CommandContext(ctx, "docker", "rm", "-f", name).Run()
+		workspace, absErr := filepath.Abs(s.workspace)
+		if absErr != nil {
+			return domain.MCPServerDefinition{}, absErr
+		}
 		args := []string{"run", "-d", "--name", name, "--init",
 			"--label", browserRunLabel + "=" + runID, "--label", browserOwnerLabel + "=" + s.name,
-			"--network", "container:" + s.name, "--cap-drop=ALL", "--security-opt", "no-new-privileges",
-			"--shm-size", "512m", "-v", s.workspace + ":/workspace", "-w", "/workspace",
-			"-e", "AGENTFLOW_BROWSER_OUTPUT=/workspace/.agentflow/browser", "-e", "AGENTFLOW_BROWSER_SCALE=" + BrowserDeviceScale(), image}
+			"--network", "container:" + s.name, "--cap-drop=ALL", "--security-opt", "no-new-privileges"}
+		args = append(args, browserSidecarLimits(s.limits)...)
+		if userSpec := browserSidecarUserSpec(ctx, image); userSpec != "" {
+			args = append(args, "--user", userSpec)
+		}
+		args = append(args, "--shm-size", "512m", "-v", workspace+":/workspace", "-w", "/workspace",
+			"-e", "AGENTFLOW_BROWSER_OUTPUT=/workspace/.agentflow/browser", "-e", "AGENTFLOW_BROWSER_SCALE="+BrowserDeviceScale(), image)
 		if out, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput(); err != nil {
+			if s.isClosed() || ctx.Err() != nil {
+				removeDockerBrowser(context.Background(), s.name)
+			}
 			return domain.MCPServerDefinition{}, fmt.Errorf("启动浏览器容器失败: %w: %s", err, tailOutput(out))
 		}
 	}
+	if s.isClosed() || ctx.Err() != nil {
+		removeDockerBrowser(context.Background(), s.name)
+		if s.isClosed() {
+			return domain.MCPServerDefinition{}, ErrSandboxClosed
+		}
+		return domain.MCPServerDefinition{}, ctx.Err()
+	}
 	if err := waitDockerBrowserReady(ctx, name); err != nil {
+		if s.isClosed() || ctx.Err() != nil {
+			removeDockerBrowser(context.Background(), s.name)
+		}
 		logs, _ := exec.Command("docker", "logs", "--tail", "20", name).CombinedOutput()
 		return domain.MCPServerDefinition{}, fmt.Errorf("%w: %s", err, tailOutput(logs))
 	}
@@ -321,75 +430,203 @@ type hostBrowserRecord struct {
 	WebSocket string `json:"webSocket"`
 	Port      int    `json:"port"`
 	Workspace string `json:"workspace"`
+	// StartTime is the process start token (linux /proc/<pid>/stat field 22,
+	// macOS p_starttime) so stale PIDs reused by unrelated processes are never
+	// signaled during orphan reaping.
+	StartTime string `json:"startTime,omitempty"`
 }
 
 var hostBrowsers = struct {
 	sync.Mutex
-	items  map[string]*hostBrowser
-	reaper sync.Once
-}{items: map[string]*hostBrowser{}}
+	items    map[string]*hostBrowser
+	starting map[string]*hostBrowserStart
+	reaper   sync.Once
+}{items: map[string]*hostBrowser{}, starting: map[string]*hostBrowserStart{}}
 
-var unsafeBrowserKey = regexp.MustCompile(`[^A-Za-z0-9_.-]`)
+type hostBrowserStart struct {
+	done      chan struct{}
+	workspace string
+	browser   *hostBrowser
+	err       error
+	canceled  bool
+}
+
+var unsafeBrowserKey = regexp.MustCompile(`[^A-Za-z0-9_-]`)
+
+// hostBrowserRoot is a private per-user directory (0700) for host browser
+// state; the old shared /tmp/agentflow-browser directory was world-writable.
+func hostBrowserRoot() string {
+	return filepath.Join(os.TempDir(), fmt.Sprintf("agentflow-browser-%d", os.Geteuid()))
+}
 
 func hostBrowserDir(runID string) string {
-	return filepath.Join(os.TempDir(), "agentflow-browser", unsafeBrowserKey.ReplaceAllString(runID, "_"))
+	key := unsafeBrowserKey.ReplaceAllString(runID, "_")
+	if key == "" || key == "." || key == ".." {
+		key = "_"
+	}
+	return filepath.Join(hostBrowserRoot(), key)
+}
+
+func ensureHostBrowserStateDir(root string) error {
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return err
+	}
+	info, err := os.Lstat(root)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("browser state directory %s is not a real directory", root)
+	}
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+		if int(stat.Uid) != os.Geteuid() {
+			return fmt.Errorf("browser state directory %s is owned by uid %d", root, stat.Uid)
+		}
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		if err := os.Chmod(root, 0o700); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func ensureHostBrowser(ctx context.Context, workspace, runID string) (domain.MCPServerDefinition, error) {
-	hostBrowsers.Lock()
-	defer hostBrowsers.Unlock()
-	hostBrowsers.reaper.Do(func() { go reapHostBrowsers() })
-	b := hostBrowsers.items[runID]
-	if b != nil {
-		select {
-		case <-b.exited:
-			b = nil
-		default:
+	for {
+		hostBrowsers.Lock()
+		hostBrowsers.reaper.Do(func() { go reapHostBrowsers() })
+		if b := hostBrowsers.items[runID]; b != nil {
+			select {
+			case <-b.exited:
+				delete(hostBrowsers.items, runID)
+			default:
+				hostBrowsers.Unlock()
+				return hostBrowserMCPDefinition(workspace, b.port), nil
+			}
 		}
-	}
-	if b == nil {
-		binary, err := FindChromium()
+		if start, ok := hostBrowsers.starting[runID]; ok {
+			hostBrowsers.Unlock()
+			select {
+			case <-start.done:
+				if start.err != nil {
+					return domain.MCPServerDefinition{}, start.err
+				}
+				if start.browser != nil && !start.canceled {
+					return hostBrowserMCPDefinition(workspace, start.browser.port), nil
+				}
+			case <-ctx.Done():
+				return domain.MCPServerDefinition{}, ctx.Err()
+			}
+			continue
+		}
+		if err := ensureHostBrowserStateDir(hostBrowserRoot()); err != nil {
+			hostBrowsers.Unlock()
+			return domain.MCPServerDefinition{}, err
+		}
+		start := &hostBrowserStart{done: make(chan struct{}), workspace: workspace}
+		hostBrowsers.starting[runID] = start
+		hostBrowsers.Unlock()
+
+		b, err := launchHostBrowser(ctx, workspace, runID)
+		hostBrowsers.Lock()
+		if start.canceled {
+			start.err = nil
+			start.browser = nil
+			hostBrowsers.Unlock()
+			close(start.done)
+			if err == nil && b != nil {
+				b.stop()
+			}
+			continue
+		}
+		if err == nil && b != nil {
+			if existing := hostBrowsers.items[runID]; existing != nil {
+				select {
+				case <-existing.exited:
+				default:
+					hostBrowsers.Unlock()
+					close(start.done)
+					b.stop()
+					return hostBrowserMCPDefinition(workspace, existing.port), nil
+				}
+			}
+			hostBrowsers.items[runID] = b
+		}
+		start.browser = b
+		start.err = err
+		delete(hostBrowsers.starting, runID)
+		hostBrowsers.Unlock()
+		close(start.done)
 		if err != nil {
 			return domain.MCPServerDefinition{}, err
 		}
-		dir := hostBrowserDir(runID)
-		profile := filepath.Join(dir, "profile")
-		if err := os.MkdirAll(profile, 0o700); err != nil {
-			return domain.MCPServerDefinition{}, err
-		}
-		_ = os.Remove(filepath.Join(profile, "DevToolsActivePort"))
-		args := []string{"--headless=new", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0",
-			"--user-data-dir=" + profile, "--no-first-run", "--no-default-browser-check", "--disable-background-networking",
-			"--window-size=1280,800", "--lang=zh-CN", "--force-device-scale-factor=" + BrowserDeviceScale()}
-		if goruntime.GOOS == "linux" && os.Geteuid() == 0 {
-			args = append(args, "--no-sandbox", "--disable-dev-shm-usage")
-		}
-		cmd := exec.Command(binary, append(args, "about:blank")...)
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		if err := cmd.Start(); err != nil {
-			return domain.MCPServerDefinition{}, fmt.Errorf("启动 Chromium 失败: %w", err)
-		}
-		b = &hostBrowser{cmd: cmd, workspace: workspace, dir: dir, exited: make(chan struct{})}
-		go func() { _ = cmd.Wait(); close(b.exited) }()
-		port, path, err := waitDevToolsActivePort(ctx, profile, b.exited)
-		if err != nil {
-			b.stop()
-			return domain.MCPServerDefinition{}, err
-		}
-		b.port = port
-		record, _ := json.Marshal(hostBrowserRecord{PID: cmd.Process.Pid, Owner: os.Getpid(), WebSocket: fmt.Sprintf("ws://127.0.0.1:%d%s", port, path), Port: port, Workspace: workspace})
-		if err := os.WriteFile(filepath.Join(dir, "endpoint.json"), record, 0o600); err != nil {
-			b.stop()
-			return domain.MCPServerDefinition{}, err
-		}
-		hostBrowsers.items[runID] = b
+		return hostBrowserMCPDefinition(workspace, b.port), nil
 	}
+}
+
+func cancelHostBrowserStartLocked(start *hostBrowserStart) {
+	if start == nil || start.canceled {
+		return
+	}
+	start.canceled = true
+	for runID, pending := range hostBrowsers.starting {
+		if pending == start {
+			delete(hostBrowsers.starting, runID)
+		}
+	}
+}
+
+func hostBrowserMCPDefinition(workspace string, port int) domain.MCPServerDefinition {
 	command, args := "npx", []string{"-y", playwrightMCPPackage}
 	if bin, err := exec.LookPath("playwright-mcp"); err == nil {
 		command, args = bin, nil
 	}
-	args = append(args, "--cdp-endpoint", fmt.Sprintf("http://127.0.0.1:%d", b.port), "--shared-browser-context", "--output-dir", filepath.Join(workspace, ".agentflow", "browser"))
-	return domain.MCPServerDefinition{ID: BrowserMCPServerID, Name: "Agent 浏览器", Transport: "stdio", Command: command, Args: args}, nil
+	args = append(args, "--cdp-endpoint", fmt.Sprintf("http://127.0.0.1:%d", port), "--shared-browser-context", "--output-dir", filepath.Join(workspace, ".agentflow", "browser"))
+	return domain.MCPServerDefinition{ID: BrowserMCPServerID, Name: "Agent 浏览器", Transport: "stdio", Command: command, Args: args}
+}
+
+func launchHostBrowser(ctx context.Context, workspace, runID string) (*hostBrowser, error) {
+	if err := ensureHostBrowserStateDir(hostBrowserRoot()); err != nil {
+		return nil, err
+	}
+	binary, err := FindChromium()
+	if err != nil {
+		return nil, err
+	}
+	dir := hostBrowserDir(runID)
+	profile := filepath.Join(dir, "profile")
+	if err := ensureHostBrowserStateDir(dir); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(profile, 0o700); err != nil {
+		return nil, err
+	}
+	_ = os.Remove(filepath.Join(profile, "DevToolsActivePort"))
+	args := []string{"--headless=new", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0",
+		"--user-data-dir=" + profile, "--no-first-run", "--no-default-browser-check", "--disable-background-networking",
+		"--window-size=1280,800", "--lang=zh-CN", "--force-device-scale-factor=" + BrowserDeviceScale()}
+	if goruntime.GOOS == "linux" && os.Geteuid() == 0 {
+		args = append(args, "--no-sandbox", "--disable-dev-shm-usage")
+	}
+	cmd := exec.Command(binary, append(args, "about:blank")...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("启动 Chromium 失败: %w", err)
+	}
+	b := &hostBrowser{cmd: cmd, workspace: workspace, dir: dir, exited: make(chan struct{})}
+	go func() { _ = cmd.Wait(); close(b.exited) }()
+	port, path, err := waitDevToolsActivePort(ctx, profile, b.exited)
+	if err != nil {
+		b.stop()
+		return nil, err
+	}
+	b.port = port
+	record, _ := json.Marshal(hostBrowserRecord{PID: cmd.Process.Pid, Owner: os.Getpid(), WebSocket: fmt.Sprintf("ws://127.0.0.1:%d%s", port, path), Port: port, Workspace: workspace, StartTime: processStartTime(cmd.Process.Pid)})
+	if err := os.WriteFile(filepath.Join(dir, "endpoint.json"), record, 0o600); err != nil {
+		b.stop()
+		return nil, err
+	}
+	return b, nil
 }
 
 func waitDevToolsActivePort(ctx context.Context, profile string, exited <-chan struct{}) (int, string, error) {
@@ -422,11 +659,23 @@ func waitDevToolsActivePort(ctx context.Context, profile string, exited <-chan s
 
 func (b *hostBrowser) stop() {
 	if b.cmd.Process != nil {
-		_ = syscall.Kill(-b.cmd.Process.Pid, syscall.SIGTERM)
+		exited := false
 		select {
 		case <-b.exited:
-		case <-time.After(3 * time.Second):
-			_ = syscall.Kill(-b.cmd.Process.Pid, syscall.SIGKILL)
+			exited = true
+		default:
+		}
+		if !exited {
+			_ = syscall.Kill(-b.cmd.Process.Pid, syscall.SIGTERM)
+			select {
+			case <-b.exited:
+			case <-time.After(3 * time.Second):
+				select {
+				case <-b.exited:
+				default:
+					_ = syscall.Kill(-b.cmd.Process.Pid, syscall.SIGKILL)
+				}
+			}
 		}
 	}
 	_ = os.RemoveAll(b.dir)
@@ -442,6 +691,11 @@ func stopHostBrowsers(workspace string) {
 			delete(hostBrowsers.items, runID)
 		}
 	}
+	for _, start := range hostBrowsers.starting {
+		if start.workspace == workspace {
+			cancelHostBrowserStartLocked(start)
+		}
+	}
 	hostBrowsers.Unlock()
 	for _, b := range stopping {
 		b.stop()
@@ -453,8 +707,10 @@ func stopHostBrowsers(workspace string) {
 // its own process group, so browsers of a crashed or restarted owner are
 // reaped from their endpoint records.
 func reapHostBrowsers() {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
 	reapOrphanHostBrowsers()
-	for range time.Tick(time.Minute) {
+	for range ticker.C {
 		reapOrphanHostBrowsers()
 		hostBrowsers.Lock()
 		var stopping []*hostBrowser
@@ -471,6 +727,12 @@ func reapHostBrowsers() {
 				delete(hostBrowsers.items, runID)
 			}
 		}
+		for _, start := range hostBrowsers.starting {
+			_, err := os.Stat(start.workspace)
+			if os.IsNotExist(err) {
+				cancelHostBrowserStartLocked(start)
+			}
+		}
 		hostBrowsers.Unlock()
 		for _, b := range stopping {
 			b.stop()
@@ -479,23 +741,52 @@ func reapHostBrowsers() {
 }
 
 func reapOrphanHostBrowsers() {
-	root := filepath.Join(os.TempDir(), "agentflow-browser")
+	root := hostBrowserRoot()
+	info, err := os.Lstat(root)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return
+	}
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok && int(stat.Uid) != os.Geteuid() {
+		return
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		if os.Chmod(root, 0o700) != nil {
+			return
+		}
+	}
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return
 	}
 	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
 		dir := filepath.Join(root, entry.Name())
-		raw, err := os.ReadFile(filepath.Join(dir, "endpoint.json"))
+		dirInfo, err := os.Lstat(dir)
+		if err != nil || dirInfo.Mode()&os.ModeSymlink != 0 || !dirInfo.IsDir() {
+			continue
+		}
+		if stat, ok := dirInfo.Sys().(*syscall.Stat_t); ok && int(stat.Uid) != os.Geteuid() {
+			continue
+		}
+		recordPath := filepath.Join(dir, "endpoint.json")
+		recordInfo, err := os.Lstat(recordPath)
+		if err != nil || recordInfo.Mode()&os.ModeSymlink != 0 || !recordInfo.Mode().IsRegular() {
+			continue
+		}
+		raw, err := os.ReadFile(recordPath)
 		if err != nil {
 			continue
 		}
 		var record hostBrowserRecord
-		if json.Unmarshal(raw, &record) != nil || record.Owner <= 0 || record.Owner == os.Getpid() || processAlive(record.Owner) {
+		if json.Unmarshal(raw, &record) != nil || record.Owner <= 1 || record.Owner == os.Getpid() || processAlive(record.Owner) {
 			continue
 		}
-		if record.PID > 0 && processAlive(record.PID) {
-			_ = syscall.Kill(-record.PID, syscall.SIGKILL)
+		if record.PID > 1 && processAlive(record.PID) {
+			if record.StartTime == "" || processStartTime(record.PID) == record.StartTime {
+				_ = syscall.Kill(-record.PID, syscall.SIGKILL)
+			}
 		}
 		_ = os.RemoveAll(dir)
 	}

@@ -746,7 +746,7 @@ html[data-theme="dark"] #runsView .run-preview-site-select {
 .run-sop-snapshot .run-graph-section{border-bottom:0}
 
 /* ================= 统计页（ECharts 改版）：单一强调色、无渐变阴影、说明收进悬停 ================= */
-:root{--c1:#5b8cff;--c2:#3d5fae;--c3:#2a3d66;--c4:#4b5568}
+:root{--c1:#1677ff;--c2:#4096ff;--c3:#91caff;--c4:#a9b2c0}
 [data-theme="light"]{--c1:#4f7cf0;--c2:#8fb0f7;--c3:#c8d7fb;--c4:#c4cad6}
 :is(#observabilityView,#metricsView){--obs-r:12px}
 #observabilityView .obs-heading{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:14px}

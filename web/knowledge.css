@@ -10,7 +10,7 @@
 }
 html[data-theme="dark"] :is(#knowledgeView, #evolutionView, #kbDrawer, #kbScrim) { --kb-switch-off: #3a3a42; }
 
-:is(#knowledgeView, #evolutionView).page-view.active { background: var(--hui-surface); }
+:is(#knowledgeView, #evolutionView).page-view.active { background: var(--hui-canvas); }
 .kb-page { box-sizing: border-box; width: 100%; padding: 0 0 64px; font-size: 14px; line-height: 1.5; }
 
 /* 页头 */
@@ -250,7 +250,7 @@ html[data-theme="dark"] .kb-scrim.open { background: #00000059; }
 @media (max-width: 640px) {
   .kb-page { padding-bottom: 56px; }
   .kb-head { flex-wrap: wrap; align-items: flex-start; }
-  .kb-head h1 { font-size: 22px; }
+  .kb-head h1 { font-size: 20px; }
   .kb-metrics { grid-template-columns: minmax(0, 1fr); margin: 18px 0 22px; }
   :is(#knowledgeView, #evolutionView) .kb-tabs { gap: 20px !important; }
   .kb-row.kb-stack { flex-direction: column; align-items: stretch; gap: 8px; }

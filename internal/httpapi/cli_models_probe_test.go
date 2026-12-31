@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -58,6 +59,7 @@ func TestProbeCLIModelsUsesOfficialEndpointWithoutBaseURL(t *testing.T) {
 }
 
 func TestClaudeCodeCredentialModeDiscoversModels(t *testing.T) {
+	allowLoopbackEgress(t)
 	h, owner := workbenchFixture(t)
 	var requests atomic.Int32
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -165,6 +167,7 @@ esac
 }
 
 func TestDiscoverGeminiModelsKeepsGenerativeIDs(t *testing.T) {
+	allowLoopbackEgress(t)
 	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/v1beta/models" || r.Header.Get("x-goog-api-key") != "fixture-key" {
 			http.Error(w, "unexpected model-list request", http.StatusBadRequest)
@@ -183,6 +186,7 @@ func TestDiscoverGeminiModelsKeepsGenerativeIDs(t *testing.T) {
 }
 
 func TestAntigravityGeminiCredentialAndProbeBaseURL(t *testing.T) {
+	allowLoopbackEgress(t)
 	h, owner := workbenchFixture(t)
 	handlers := &usersHandlers{deps: h.deps}
 	var requests atomic.Int32
@@ -232,6 +236,7 @@ func TestAntigravityGeminiCredentialAndProbeBaseURL(t *testing.T) {
 }
 
 func TestAntigravityCatalogFollowsCredentialSource(t *testing.T) {
+	allowLoopbackEgress(t)
 	ctx := context.Background()
 	user := domain.User{AgentCLICredentials: map[string]domain.AgentCLICredential{
 		"agy": {APIKey: "fixture-key", Protocol: domain.AgentCLIProtocolGemini},
@@ -306,5 +311,69 @@ gemini-4-argon-high - Gemini 4 Argon High
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("families:\n got %v\nwant %v", got, want)
+	}
+}
+
+func TestProbeCLIModelsCodeBuddyEnvChangeRequiresFreshAPIKey(t *testing.T) {
+	h, owner := workbenchFixture(t)
+	handlers := &usersHandlers{deps: h.deps}
+	ioa := "ioa"
+	if _, err := h.repo.UpdateUserCredentials(owner.ID, repo.UserCredentialUpdate{
+		CodeBuddyAPIKey:              "ck_saved",
+		CodeBuddyInternetEnvironment: &ioa,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c, w := workbenchContext(owner, http.MethodPost, "/", bytes.NewBufferString(`{"engine":"codebuddy","environment":"internal","connectOnly":true}`))
+	c.Params = gin.Params{{Key: "id", Value: strconv.FormatInt(owner.ID, 10)}}
+	handlers.probeCLIModels(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "ck_saved") {
+		t.Fatalf("saved key leaked in response: %s", w.Body.String())
+	}
+	var res cliModelProbeResult
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Connected || res.Code != "api_key_required_for_new_endpoint" || res.Hint != cliProbeClearedForNewEndpointHint {
+		t.Fatalf("env change probe = %+v", res)
+	}
+}
+
+func TestProbeCLIModelsConnectOnlyReportsCLIMissing(t *testing.T) {
+	h, owner := workbenchFixture(t)
+	handlers := &usersHandlers{deps: h.deps}
+	original := assistantEngineDiscover
+	t.Cleanup(func() { assistantEngineDiscover = original })
+	assistantEngineDiscover = func(_ context.Context, engine string, _ bool, key, endpoint string) ([]assistantDiscoveredModel, error) {
+		if engine != "codex" || key != "fixture-key" {
+			t.Fatalf("unexpected discover: %s %s %s", engine, key, endpoint)
+		}
+		return []assistantDiscoveredModel{{ID: "gpt-5.4"}}, nil
+	}
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AGENTFLOW_CODEX_BIN", "")
+	t.Setenv("AGENTFLOW_MANAGED_CLI_ROOT", "")
+	t.Setenv("AGENTFLOW_RUNTIME_CLI_DIR", t.TempDir())
+	originalDirs := assistantCLIGlobalDirs
+	assistantCLIGlobalDirs = []string{bin}
+	t.Cleanup(func() { assistantCLIGlobalDirs = originalDirs })
+
+	c, w := workbenchContext(owner, http.MethodPost, "/", bytes.NewBufferString(`{"engine":"codex","apiKey":"fixture-key","connectOnly":true}`))
+	c.Params = gin.Params{{Key: "id", Value: strconv.FormatInt(owner.ID, 10)}}
+	handlers.probeCLIModels(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+	}
+	var res cliModelProbeResult
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if !res.CLIMissing || res.Connected || res.Code != "cli_missing" || res.Hint != cliProbeMissingCLIHint || res.Error == "" || len(res.Models) != 1 {
+		t.Fatalf("missing CLI probe = %+v", res)
 	}
 }

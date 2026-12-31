@@ -227,3 +227,127 @@ exec "$LOOPFORGE_TEST_REAL_GIT" "$@"
 		}
 	})
 }
+
+func TestSyncRepositoryCache(t *testing.T) {
+	ctx := context.Background()
+	root, origin := t.TempDir(), t.TempDir()
+	cacheTestGit(t, origin, "init", "-q", "-b", "main")
+	first := cacheTestCommit(t, origin, "a.txt")
+	remote := "file://" + origin
+	if err := SyncRepositoryCache(ctx, root, "service", remote, procwatch.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	dir := RepositoryCachePath(root, "service")
+	if got := cacheTestGit(t, dir, "--git-dir=.", "rev-parse", "refs/heads/main"); got != first {
+		t.Fatalf("initial synced HEAD = %s, want %s", got, first)
+	}
+	firstSync, err := os.Stat(filepath.Join(dir, ".loopforge-synced-at"))
+	if err != nil {
+		t.Fatalf("synced marker missing: %v", err)
+	}
+	time.Sleep(10 * time.Millisecond)
+	next := cacheTestCommit(t, origin, "b.txt")
+	if err := SyncRepositoryCache(ctx, root, "service", remote, procwatch.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := cacheTestGit(t, dir, "--git-dir=.", "rev-parse", "refs/heads/main"); got != next {
+		t.Fatalf("refreshed HEAD = %s, want %s", got, next)
+	}
+	secondSync, err := os.Stat(filepath.Join(dir, ".loopforge-synced-at"))
+	if err != nil {
+		t.Fatalf("synced marker missing after refresh: %v", err)
+	}
+	if secondSync.ModTime().Before(firstSync.ModTime()) {
+		t.Fatalf("synced marker did not refresh: first=%v second=%v", firstSync.ModTime(), secondSync.ModTime())
+	}
+}
+
+func TestCloneFromRepositoryCacheSingleBranchFastFetch(t *testing.T) {
+	ctx := context.Background()
+	root, origin := t.TempDir(), t.TempDir()
+	cacheTestGit(t, origin, "init", "-q", "-b", "main")
+	first := cacheTestCommit(t, origin, "a.txt")
+	remote := "file://" + origin
+
+	if err := CloneFromRepositoryCache(ctx, root, "service", remote, "main", t.TempDir(), CloneOptions{SingleBranch: true}, procwatch.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	cacheTestGit(t, origin, "tag", "v1")
+	cacheTestGit(t, origin, "checkout", "-q", "-b", "other")
+	other := cacheTestCommit(t, origin, "other.txt")
+	cacheTestGit(t, origin, "checkout", "-q", "main")
+	next := cacheTestCommit(t, origin, "b.txt")
+
+	workspace := t.TempDir()
+	if err := CloneFromRepositoryCache(ctx, root, "service", remote, "main", workspace, CloneOptions{SingleBranch: true}, procwatch.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if head := cacheTestGit(t, workspace, "rev-parse", "HEAD"); head != next {
+		t.Fatalf("single-branch clone HEAD = %s, want %s", head, next)
+	}
+	cache := RepositoryCachePath(root, "service")
+	if got := cacheTestGit(t, cache, "--git-dir=.", "rev-parse", "refs/heads/main"); got != next {
+		t.Fatalf("cache main = %s, want %s", got, next)
+	}
+	if first == next || other == next {
+		t.Fatal("commits should be distinct")
+	}
+	if ref := cacheTestGit(t, cache, "--git-dir=.", "for-each-ref", "--format=%(refname)", "refs/heads/other", "refs/tags/v1"); ref != "" {
+		t.Fatalf("single-branch fast fetch pulled unrelated refs: %q", ref)
+	}
+}
+
+func TestCloneFromRepositoryCacheSharedLockAllowsConcurrentClones(t *testing.T) {
+	ctx := context.Background()
+	root, origin := t.TempDir(), t.TempDir()
+	cacheTestGit(t, origin, "init", "-q", "-b", "main")
+	cacheTestCommit(t, origin, "a.txt")
+	remote := "file://" + origin
+	if err := CloneFromRepositoryCache(ctx, root, "service", remote, "main", t.TempDir(), CloneOptions{SingleBranch: true}, procwatch.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	dir := RepositoryCachePath(root, "service")
+
+	firstUnlock, err := lockRepositoryCacheShared(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	secondUnlock, err := lockRepositoryCacheShared(secondCtx, dir)
+	if err != nil {
+		firstUnlock()
+		t.Fatalf("concurrent shared cache lock failed: %v", err)
+	}
+	secondUnlock()
+	firstUnlock()
+
+	exclusive, err := acquireRepositoryCacheLock(ctx, dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := exclusive.downgradeToShared(); err != nil {
+		exclusive.unlock()
+		t.Fatal(err)
+	}
+	readerCtx, readerCancel := context.WithTimeout(ctx, time.Second)
+	defer readerCancel()
+	readerUnlock, err := lockRepositoryCacheShared(readerCtx, dir)
+	if err != nil {
+		exclusive.unlock()
+		t.Fatalf("shared reader blocked after downgrade: %v", err)
+	}
+	readerUnlock()
+	exclusive.unlock()
+
+	writer, err := acquireRepositoryCacheLock(ctx, dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.unlock()
+	shortCtx, shortCancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer shortCancel()
+	if _, err := acquireRepositoryCacheLock(shortCtx, dir, false); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("second exclusive lock should block until timeout, got %v", err)
+	}
+}

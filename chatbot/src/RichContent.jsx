@@ -14,7 +14,7 @@ import DOMPurify from "dompurify";
 import HarnessIcon from "./HarnessIcon";
 import KnowledgeSources from "./KnowledgeSources";
 import SlidingTabs from "./SlidingTabs";
-import { attachmentURL, attachmentThumbnailURL, visibleText } from "./api";
+import { api, attachmentURL, attachmentThumbnailURL, visibleText } from "./api";
 import { definitionTarget } from "./platform.js";
 import { uiText } from "./display-copy.js";
 import {
@@ -47,10 +47,13 @@ import {
 } from "./presentation.js";
 import {
   formatLineRange,
+  highlightCodeLine,
   highlightCodeNodes,
+  languageForPath,
   parseCodeBlockMeta,
   splitPathParts,
 } from "./code-block.js";
+import { IconButton } from "./ui";
 import "./artifact-preview.css";
 
 const Check = (props) => <HarnessIcon name="check" {...props} />;
@@ -58,14 +61,16 @@ const Copy = (props) => <HarnessIcon name="copy" {...props} />;
 const Download = (props) => <HarnessIcon name="download" {...props} />;
 const ImageOff = (props) => <HarnessIcon name="image-off" {...props} />;
 const Refresh = (props) => <HarnessIcon name="refresh" {...props} />;
+const ExternalLink = (props) => <HarnessIcon name="preview-expand" {...props} />;
 const Spinner = (props) => <HarnessIcon name="spinner" {...props} />;
 const FileText = (props) => <HarnessIcon name="doc" {...props} />;
+const Globe = (props) => <HarnessIcon name="globe" {...props} />;
 const X = (props) => <HarnessIcon name="close" {...props} />;
 
 export function safeSVG(source) {
   return DOMPurify.sanitize(source, {
     USE_PROFILES: { svg: true, svgFilters: true },
-    FORBID_TAGS: ["script", "foreignObject", "animate", "set"],
+    FORBID_TAGS: ["script", "style", "foreignObject", "animate", "set"],
     FORBID_ATTR: ["href", "xlink:href"],
   });
 }
@@ -840,10 +845,30 @@ function looksBinary(content) {
   const head = content.slice(0, 65536);
   return (head.match(/\uFFFD/g) || []).length > head.length * 0.1;
 }
-export function ArtifactPreview({ artifact, knowledgeReads = [], attempt }) {
+function HighlightedSource({ source, path }) {
+  const lines = String(source ?? "").split("\n");
+  const language = languageForPath(path);
+  return (
+    <pre className="artifact-source artifact-source-lines" data-i18n-skip="">
+      <code>
+        {lines.map((line, index) => (
+          <span className="artifact-source-line" key={`${index}-${line}`}>
+            <span className="artifact-source-no" aria-hidden="true">{index + 1}</span>
+            <span className="artifact-source-code">
+              {highlightCodeLine(line, language) || line || " "}
+            </span>
+          </span>
+        ))}
+      </code>
+    </pre>
+  );
+}
+
+function ArtifactPreviewContent({ artifact, knowledgeReads = [], attempt }) {
   const [text, setText] = useState(null);
   const [error, setError] = useState("");
   const [mode, setMode] = useState("preview");
+  const [htmlKey, setHtmlKey] = useState(0);
   const [highlightedCite, setHighlightedCite] = useState(null);
   const sourcesRef = useRef(null);
   const highlightTimer = useRef(null);
@@ -895,6 +920,26 @@ export function ArtifactPreview({ artifact, knowledgeReads = [], attempt }) {
         current = false;
       };
     }
+    if (artifact?.workspaceFile?.runId && artifact.workspaceFile.path) {
+      const { runId, path } = artifact.workspaceFile;
+      api(
+        `/api/runs/${encodeURIComponent(runId)}/workspace/file?path=${encodeURIComponent(path)}`,
+      )
+        .then((payload) => {
+          if (!current) return;
+          setText(
+            typeof payload === "string"
+              ? payload
+              : payload?.content ?? payload?.text ?? "",
+          );
+        })
+        .catch((e) => {
+          if (current) setError(e.message);
+        });
+      return () => {
+        current = false;
+      };
+    }
     if (artifact?.url && readable && !oversized)
       fetch(artifact.url)
         .then((r) => {
@@ -910,10 +955,11 @@ export function ArtifactPreview({ artifact, knowledgeReads = [], attempt }) {
     return () => {
       current = false;
     };
-  }, [artifact?.id, artifact?.url, artifact?.localDataUrl, readable, oversized]);
-  if (!artifact) return null;
-  const source = artifact.url ? text : (artifact.content ?? text);
-  const binary = Boolean(artifact.url && text) && looksBinary(text);
+  }, [artifact?.id, artifact?.url, artifact?.localDataUrl, artifact?.workspaceFile?.runId, artifact?.workspaceFile?.path, readable, oversized]);
+  const source = artifact?.url ? text : (artifact?.content ?? text);
+  const binary =
+    Boolean((artifact.url || artifact.workspaceFile) && text) &&
+    looksBinary(text);
   const hasSource =
     typeof source === "string" && source.length > 0 && !error && !binary;
   const effectiveKind =
@@ -931,6 +977,7 @@ export function ArtifactPreview({ artifact, knowledgeReads = [], attempt }) {
     hasSource &&
     (["svg", "mermaid", "html", "slides", "ppt"].includes(effectiveKind) ||
       isMarkdown);
+  const sourceKind = languageForPath(artifact?.name || artifact?.workspaceFile?.path || "");
   const filteredReads = useMemo(
     () =>
       filterKnowledgeReadsForAttempt(
@@ -945,6 +992,7 @@ export function ArtifactPreview({ artifact, knowledgeReads = [], attempt }) {
       scopeToTexts: true,
     });
   }, [filteredReads, isMarkdown, hasSource, source]);
+  if (!artifact) return null;
   const copyValue =
     mode === "preview" && isMarkdown && filteredReads.length > 0
       ? formatTextForCopy(source, filteredReads, artSummary)
@@ -1001,6 +1049,43 @@ export function ArtifactPreview({ artifact, knowledgeReads = [], attempt }) {
                 label="复制正文"
               />
             ) : null}
+            {effectiveKind === "html" && hasSource ? (
+              <>
+                <IconButton
+                  className="artifact-preview-icon-action"
+                  label="刷新预览"
+                  onClick={() => setHtmlKey((value) => value + 1)}
+                >
+                  <Refresh size={15} />
+                </IconButton>
+                <button
+                  type="button"
+                  className="icon-button artifact-preview-icon-action"
+                  aria-label="新窗口预览"
+                  title="新窗口预览"
+                  onClick={() => {
+                    // `window.open("")` with `noopener` returns null, so write
+                    // the page as a Blob URL instead: it survives the opener
+                    // relationship being dropped and keeps the sandbox.
+                    const attr = (value) =>
+                      String(value)
+                        .replace(/&/g, "&amp;")
+                        .replace(/</g, "&lt;")
+                        .replace(/>/g, "&gt;")
+                        .replace(/"/g, "&quot;")
+                        .replace(/'/g, "&#39;");
+                    const body = `<!doctype html><html><head><meta charset="utf-8"><title>${attr(artifact.name)}</title></head><body style="margin:0"><iframe sandbox="allow-scripts allow-forms allow-modals" style="width:100vw;height:100vh;border:0" srcdoc="${attr(source)}"></iframe></body></html>`;
+                    const url = URL.createObjectURL(
+                      new Blob([body], { type: "text/html;charset=utf-8" }),
+                    );
+                    window.open(url, "_blank", "noopener,noreferrer");
+                    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+                  }}
+                >
+                  <ExternalLink size={15} />
+                </button>
+              </>
+            ) : null}
             {artifact.url ? (
               <a
                 className="icon-button artifact-preview-icon-action"
@@ -1011,7 +1096,7 @@ export function ArtifactPreview({ artifact, knowledgeReads = [], attempt }) {
               >
                 <Download size={15} />
               </a>
-            ) : (
+            ) : hasSource ? (
               <button
                 type="button"
                 className="icon-button artifact-preview-icon-action"
@@ -1029,7 +1114,7 @@ export function ArtifactPreview({ artifact, knowledgeReads = [], attempt }) {
               >
                 <Download size={15} />
               </button>
-            )}
+            ) : null}
           </div>
         </div>
       </header>
@@ -1048,7 +1133,8 @@ export function ArtifactPreview({ artifact, knowledgeReads = [], attempt }) {
           <p className="muted">文件较大，不在页面内预览，可通过右上角下载查看。</p>
         ) : binary || (artifact.url && !readable) ? (
           <p className="muted">此类型文件可通过右上角下载查看。</p>
-        ) : source === null && (artifact.url || artifact.localDataUrl) ? (
+        ) : source === null &&
+          (artifact.url || artifact.localDataUrl || artifact.workspaceFile) ? (
           <p className="muted" role="status">{uiText("正在加载预览…", "Loading preview…")}</p>
         ) : !hasSource ? (
           <p className="muted">{uiText("此文件为空。", "This file is empty.")}</p>
@@ -1068,8 +1154,8 @@ export function ArtifactPreview({ artifact, knowledgeReads = [], attempt }) {
           <iframe
             title="HTML 产物预览"
             className="html-preview"
-            sandbox="allow-scripts"
-            key={source}
+            sandbox="allow-scripts allow-forms allow-modals"
+            key={`${artifact.id || "html"}-${htmlKey}-${source.length}`}
             src="/chatbot/preview.html"
             onLoad={(event) =>
               event.currentTarget.contentWindow?.postMessage(
@@ -1099,10 +1185,164 @@ export function ArtifactPreview({ artifact, knowledgeReads = [], attempt }) {
               />
             ) : null}
           </>
+        ) : sourceKind ? (
+          <HighlightedSource source={source} path={artifact?.name || artifact?.workspaceFile?.path} />
         ) : (
           <pre className="artifact-source" data-i18n-skip="">{source}</pre>
         )}
       </div>
     </article>
   );
+}
+
+/**
+ * An archived static prototype site is served from its own preview session, so
+ * it gets a dedicated viewer instead of the single-document HTML sandbox.
+ */
+function PreviewSiteArtifact({ artifact }) {
+  const [url, setUrl] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [frameKey, setFrameKey] = useState(0);
+  const runId = artifact?.runId || "";
+  useEffect(() => {
+    if (!runId) {
+      setUrl("");
+      setError("");
+      setLoading(false);
+      return undefined;
+    }
+    let current = true;
+    setUrl("");
+    setError("");
+    setLoading(true);
+    api(`/api/runs/${encodeURIComponent(runId)}/preview/session`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    })
+      .then((payload) => {
+        if (!current) return;
+        const raw = payload?.url || "";
+        if (!raw) {
+          setError(uiText("原型页面尚未就绪", "Prototype page is not ready yet"));
+          return;
+        }
+        // A preview session URL returned from behind a TLS proxy can carry
+        // http:// even though this page is https://; upgrade to avoid mixed
+        // content blocking the iframe.
+        const target =
+          window.location.protocol === "https:" && /^http:\/\//i.test(raw)
+            ? raw.replace(/^http:\/\//i, "https://")
+            : raw;
+        setUrl(target);
+      })
+      .catch((e) => {
+        if (current) setError(e?.message || uiText("预览打开失败", "Could not open preview"));
+      })
+      .finally(() => {
+        if (current) setLoading(false);
+      });
+    return () => {
+      current = false;
+    };
+  }, [runId, frameKey]);
+  const details = [
+    artifact?.sourcePath || "prototype",
+    artifact?.fileCount
+      ? uiText(
+          `${artifact.fileCount} 个文件`,
+          `${artifact.fileCount} ${artifact.fileCount === 1 ? "file" : "files"}`,
+        )
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const iframeSandbox = (() => {
+    try {
+      const parsed = new URL(url, window.location.href);
+      if (parsed.origin !== window.location.origin) {
+        return "allow-scripts allow-forms allow-modals allow-downloads allow-same-origin";
+      }
+    } catch {}
+    return "allow-scripts allow-forms allow-modals allow-downloads";
+  })();
+  return (
+    <article className="artifact-preview">
+      <header className="artifact-preview-header">
+        <div className="artifact-preview-file-row">
+          <Globe size={17} />
+          <div className="artifact-preview-file-identity">
+            <p
+              className="artifact-preview-file-name"
+              data-i18n-skip=""
+              title={artifact?.name}
+            >
+              {artifact?.name}
+            </p>
+            {details ? (
+              <p className="artifact-preview-file-meta">{details}</p>
+            ) : null}
+          </div>
+        </div>
+        <div className="artifact-preview-toolbar">
+          <div className="artifact-preview-actions" role="group">
+            <IconButton
+              className="artifact-preview-icon-action"
+              label={uiText("刷新预览", "Refresh preview")}
+              disabled={loading}
+              onClick={() => setFrameKey((value) => value + 1)}
+            >
+              <Refresh size={15} />
+            </IconButton>
+            <button
+              type="button"
+              className="icon-button artifact-preview-icon-action"
+              aria-label={uiText("新窗口打开", "Open in a new window")}
+              title={uiText("新窗口打开", "Open in a new window")}
+              disabled={!url}
+              onClick={() => {
+                if (url) window.open(url, "_blank", "noopener,noreferrer");
+              }}
+            >
+              <ExternalLink size={15} />
+            </button>
+            <a
+              className="icon-button artifact-preview-icon-action"
+              aria-label={uiText("下载 ZIP", "Download ZIP")}
+              title={uiText("下载 ZIP", "Download ZIP")}
+              href={`/api/runs/${encodeURIComponent(runId)}/preview/download`}
+              download
+            >
+              <Download size={15} />
+            </a>
+          </div>
+        </div>
+      </header>
+      <div className="artifact-preview-stage">
+        {error ? (
+          <p className="error">{error}</p>
+        ) : loading || !url ? (
+          <p className="muted" role="status">
+            {uiText("正在加载原型页面…", "Loading prototype page…")}
+          </p>
+        ) : (
+          <iframe
+            key={`${runId}-${frameKey}`}
+            title={artifact?.name || uiText("原型页面预览", "Prototype page preview")}
+            className="html-preview"
+            sandbox={iframeSandbox}
+            referrerPolicy="no-referrer"
+            src={url}
+          />
+        )}
+      </div>
+    </article>
+  );
+}
+
+export function ArtifactPreview(props) {
+  if (props.artifact?.kind === "preview-site") {
+    return <PreviewSiteArtifact artifact={props.artifact} />;
+  }
+  return <ArtifactPreviewContent {...props} />;
 }

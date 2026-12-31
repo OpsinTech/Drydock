@@ -76,6 +76,28 @@ func TestBindInvocationCredentials(t *testing.T) {
 			t.Fatalf("local mode changed its environment: %v", err)
 		}
 	})
+	t.Run("personal claude honours the dispatched compatibility flag", func(t *testing.T) {
+		// The runner never sees the platform's environment, so the opt-in has
+		// to arrive on the invocation itself.
+		t.Setenv("AGENTFLOW_CLAUDE_COMPAT_DISABLE_BETAS", "")
+		inv := &domain.RunnerInvocation{CredentialSource: domain.RuntimeAuthPersonal, ClaudeCodeAPIKey: "claude-secret", ClaudeCodeBaseURL: "https://claude.intra/anthropic", ClaudeCodeDisableBetas: true}
+		bindings := []runtime.CredentialBinding{runtime.BindClaudeCode}
+		_, env, err := bindInvocationCredentials(inv, bindings, []string{"claude", "-p", "prompt"}, "", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if env["ENABLE_TOOL_SEARCH"] != "false" || env["CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS"] != "1" {
+			t.Fatalf("compatibility variables missing: %v", env)
+		}
+		inv.ClaudeCodeBaseURL = "https://api.anthropic.com"
+		_, env, err = bindInvocationCredentials(inv, bindings, []string{"claude", "-p", "prompt"}, "", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, found := env["ENABLE_TOOL_SEARCH"]; found {
+			t.Fatalf("the official API must keep its beta surface: %v", env)
+		}
+	})
 }
 
 func TestBindSandboxPrivateHomeUsesContainerPaths(t *testing.T) {

@@ -374,6 +374,7 @@ type runRow struct {
 	LeaseUntil         *time.Time `gorm:"column:lease_until"`
 	Generation         int        `gorm:"column:execution_generation"`
 	WorkspaceHost      string     `gorm:"column:workspace_host;size:255"`
+	RuntimeNodeID      string     `gorm:"column:runtime_node_id;size:255;not null;default:'';index:idx_runs_runtime_node_id"`
 	WorkspaceRoot      string     `gorm:"column:workspace_root;size:1024"`
 	WorkspaceEditorID  int64      `gorm:"column:workspace_editor_id"`
 	WorkspaceEditUntil *time.Time `gorm:"column:workspace_edit_until"`
@@ -458,32 +459,34 @@ type runEvalRow struct {
 func (runEvalRow) TableName() string { return "run_evals" }
 
 type runPreviewRow struct {
-	ID                string     `gorm:"column:id;primaryKey;size:64"`
-	RunID             string     `gorm:"column:run_id;uniqueIndex:uq_run_previews_run;size:64"`
-	ProjectID         string     `gorm:"column:project_id;index:idx_run_previews_project;size:64"`
-	Kind              string     `gorm:"column:kind;size:32"`
-	Status            string     `gorm:"column:status;index:idx_run_previews_status_expiry;size:32"`
-	SourcePath        string     `gorm:"column:source_path;size:1024"`
-	StorageKey        string     `gorm:"column:storage_key;size:1024"`
-	ContentSHA256     string     `gorm:"column:content_sha256;size:64"`
-	CompressedSize    int64      `gorm:"column:compressed_size"`
-	ExpandedSize      int64      `gorm:"column:expanded_size"`
-	FileCount         int        `gorm:"column:file_count"`
-	EntryFile         string     `gorm:"column:entry_file;size:512"`
-	SPAFallback       bool       `gorm:"column:spa_fallback"`
-	BackendURL        string     `gorm:"column:backend_url;size:1024"`
-	SiteBackends      []byte     `gorm:"column:site_backends;type:longtext"`
-	OwnerRunnerID     string     `gorm:"column:owner_runner_id;size:64"`
-	ScreenshotKey     string     `gorm:"column:screenshot_key;size:1024"`
-	ErrorText         string     `gorm:"column:error_text;type:text"`
-	UploadTokenHash   string     `gorm:"column:upload_token_hash;size:64"`
-	UploadMaxBytes    int64      `gorm:"column:upload_max_bytes"`
-	UploadExpiresAt   *time.Time `gorm:"column:upload_expires_at"`
-	ArchiveLeaseUntil *time.Time `gorm:"column:archive_lease_until"`
-	LastAccessedAt    *time.Time `gorm:"column:last_accessed_at"`
-	ExpiresAt         *time.Time `gorm:"column:expires_at;index:idx_run_previews_status_expiry,priority:2"`
-	Created           *time.Time `gorm:"column:created_at;index:idx_run_previews_project,priority:2"`
-	Updated           *time.Time `gorm:"column:updated_at"`
+	ID                  string     `gorm:"column:id;primaryKey;size:64"`
+	RunID               string     `gorm:"column:run_id;uniqueIndex:uq_run_previews_run;size:64"`
+	ProjectID           string     `gorm:"column:project_id;index:idx_run_previews_project;size:64"`
+	Kind                string     `gorm:"column:kind;size:32"`
+	Status              string     `gorm:"column:status;index:idx_run_previews_status_expiry;size:32"`
+	SourcePath          string     `gorm:"column:source_path;size:1024"`
+	StorageKey          string     `gorm:"column:storage_key;size:1024;index:idx_run_previews_storage_key,length:191"`
+	ReplacedStorageKey  string     `gorm:"column:replaced_storage_key;size:1024;not null;default:'';index:idx_run_previews_replaced_key,length:191"`
+	ReplacedPreviewJSON string     `gorm:"column:replaced_preview;type:mediumtext"`
+	ContentSHA256       string     `gorm:"column:content_sha256;size:64"`
+	CompressedSize      int64      `gorm:"column:compressed_size"`
+	ExpandedSize        int64      `gorm:"column:expanded_size"`
+	FileCount           int        `gorm:"column:file_count"`
+	EntryFile           string     `gorm:"column:entry_file;size:512"`
+	SPAFallback         bool       `gorm:"column:spa_fallback"`
+	BackendURL          string     `gorm:"column:backend_url;size:1024"`
+	SiteBackends        []byte     `gorm:"column:site_backends;type:longtext"`
+	OwnerRunnerID       string     `gorm:"column:owner_runner_id;size:64"`
+	ScreenshotKey       string     `gorm:"column:screenshot_key;size:1024"`
+	ErrorText           string     `gorm:"column:error_text;type:text"`
+	UploadTokenHash     string     `gorm:"column:upload_token_hash;size:64"`
+	UploadMaxBytes      int64      `gorm:"column:upload_max_bytes"`
+	UploadExpiresAt     *time.Time `gorm:"column:upload_expires_at"`
+	ArchiveLeaseUntil   *time.Time `gorm:"column:archive_lease_until"`
+	LastAccessedAt      *time.Time `gorm:"column:last_accessed_at"`
+	ExpiresAt           *time.Time `gorm:"column:expires_at;index:idx_run_previews_status_expiry,priority:2"`
+	Created             *time.Time `gorm:"column:created_at;index:idx_run_previews_project,priority:2"`
+	Updated             *time.Time `gorm:"column:updated_at"`
 }
 
 func (runPreviewRow) TableName() string { return "run_previews" }

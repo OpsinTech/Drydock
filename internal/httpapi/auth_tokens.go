@@ -23,6 +23,10 @@ import (
 
 type requestUserContextKey struct{}
 
+type requestAuthMethodContextKey struct{}
+
+const requestAuthMethodBearer = "bearer"
+
 // accountDisabledMessage is shown wherever a 停用 account tries to sign in.
 const accountDisabledMessage = "账号已停用，请联系平台管理员"
 
@@ -70,7 +74,11 @@ func (h *tokenHandlers) userAccessAuth() gin.HandlerFunc {
 			return
 		}
 		if ok {
-			c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), requestUserContextKey{}, user))
+			ctx := context.WithValue(c.Request.Context(), requestUserContextKey{}, user)
+			if _, bearer := bearerToken(c.Request); bearer {
+				ctx = context.WithValue(ctx, requestAuthMethodContextKey{}, requestAuthMethodBearer)
+			}
+			c.Request = c.Request.WithContext(ctx)
 		}
 		c.Next()
 	}
@@ -129,6 +137,9 @@ func protectedAccessPath(path string) bool {
 // by authCurrent, which exchanges them for the signed HttpOnly browser cookie.
 func (d deps) requestUser(r *http.Request, allowBearer bool) (*auth.User, bool) {
 	if current, ok := r.Context().Value(requestUserContextKey{}).(*auth.User); ok && current != nil && !current.IsGuest {
+		if !allowBearer && r.Context().Value(requestAuthMethodContextKey{}) == requestAuthMethodBearer {
+			return nil, false
+		}
 		return current, true
 	}
 	if allowBearer {
@@ -231,10 +242,14 @@ func (d deps) isPlatformAdmin(r *http.Request) bool {
 	if !ok || user == nil {
 		return false
 	}
+	return d.isPlatformAdminLogin(user.LoginName)
+}
+
+func (d deps) isPlatformAdminLogin(login string) bool {
 	if d.repo != nil {
-		return d.repo.IsPlatformAdmin(user.LoginName)
+		return d.repo.IsPlatformAdmin(login)
 	}
-	return repo.IsAllowlistedPlatformAdmin(user.LoginName)
+	return repo.IsAllowlistedPlatformAdmin(login)
 }
 
 // 路由: g.GET("/api/auth/tokens", h.authTokens)
@@ -369,13 +384,11 @@ func (h *tokenHandlers) authToken(c *gin.Context) {
 }
 
 // interactiveTokenOwner resolves the browser-session user for token
-// management. userAccessAuth already attaches Bearer callers to the request
-// context, so requestUser(…, false) alone would still accept an API token and
-// let a leaked token mint replacements that outlive its revocation.
+// management. userAccessAuth attaches Bearer callers to the request context
+// (and marks the auth method); requestUser(…, false) rejects that context and
+// never falls back to a Bearer header, so a leaked API token cannot mint
+// replacements that outlive its revocation.
 func (h *tokenHandlers) interactiveTokenOwner(c *gin.Context) (*auth.User, bool) {
-	if _, bearer := bearerToken(c.Request); bearer {
-		return nil, false
-	}
 	return h.requestUser(c.Request, false)
 }
 

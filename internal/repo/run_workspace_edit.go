@@ -48,6 +48,27 @@ func (r *RunsRepo) WithWorkspaceEditor(runID string, userID int64, fn func(domai
 func (r *RunsRepo) WithMainBotWorkspace(runID string, userID int64, fn func(domain.Run) error) error {
 	return r.withWorkspaceWriter(runID, userID, true, fn)
 }
+
+// CheckWorkspaceWriter validates that userID may write to runID's workspace
+// without holding a long DB transaction across remote runner I/O.
+func (r *RunsRepo) CheckWorkspaceWriter(runID string, userID int64, mainBot bool) (domain.Run, error) {
+	if userID <= 0 {
+		return domain.Run{}, fmt.Errorf("请先登录")
+	}
+	var row runRow
+	if err := r.DB.Where("id = ?", runID).Take(&row).Error; err != nil {
+		return domain.Run{}, err
+	}
+	run := runFromRow(row)
+	allowed := run.HumanEditable()
+	if mainBot {
+		allowed = workspacePaused(row) || run.LiveWorkspace()
+	}
+	if !allowed {
+		return domain.Run{}, fmt.Errorf("请先停止 LOOP 执行后再编辑工作区")
+	}
+	return run, nil
+}
 func (r *RunsRepo) withWorkspaceWriter(runID string, userID int64, mainBot bool, fn func(domain.Run) error) error {
 	if userID <= 0 {
 		return fmt.Errorf("请先登录")
@@ -70,18 +91,24 @@ func (r *RunsRepo) withWorkspaceWriter(runID string, userID int64, mainBot bool,
 }
 
 func (r *RunsRepo) ReleaseWorkspaceEditor(runID string, userID int64, beforeRelease ...func(domain.Run) error) error {
+	var row runRow
+	if err := r.DB.Where("id = ?", runID).Take(&row).Error; err != nil {
+		return err
+	}
+	for _, close := range beforeRelease {
+		if err := close(runFromRow(row)); err != nil {
+			return err
+		}
+	}
+	if row.WorkspaceEditorID == 0 && row.WorkspaceEditUntil == nil {
+		return nil
+	}
 	return r.DB.Transaction(func(tx *gorm.DB) error {
-		row, err := r.takeRunForUpdate(tx, runID)
+		locked, err := r.takeRunForUpdate(tx, runID)
 		if err != nil {
 			return err
 		}
-		for _, close := range beforeRelease {
-			if err := close(runFromRow(row)); err != nil {
-				return err
-			}
-		}
-		// Only clearing a legacy editor lease changes the persisted run.
-		if row.WorkspaceEditorID == 0 && row.WorkspaceEditUntil == nil {
+		if locked.WorkspaceEditorID == 0 && locked.WorkspaceEditUntil == nil {
 			return nil
 		}
 		return tx.Model(&runRow{}).Where("id = ?", runID).Updates(map[string]any{

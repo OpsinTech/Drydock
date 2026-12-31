@@ -7,11 +7,11 @@ import (
 	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/gin-gonic/gin"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 )
@@ -62,6 +62,122 @@ func (h *runsHandlers) workspaceEditAccess(r *http.Request, run domain.Run) (int
 	}
 	return userID, 0, ""
 }
+
+const unsupportedRunnerEditMessage = "当前执行端暂不支持该文件操作，请在终端中操作"
+
+func (h *runsHandlers) workspaceMkdir(c *gin.Context) {
+	run, user, ok := h.workspaceEditActor(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Path string `json:"path"`
+	}
+	if !decode(c, &req) {
+		return
+	}
+	h.workspaceEditOperation(c, run, user, func(root string) error {
+		return runtime.CreateWorkspaceDir(root, req.Path)
+	})
+}
+
+func (h *runsHandlers) workspaceDelete(c *gin.Context) {
+	run, user, ok := h.workspaceEditActor(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Path      string `json:"path"`
+		Recursive bool   `json:"recursive"`
+	}
+	if raw := strings.TrimSpace(c.Query("path")); raw != "" {
+		req.Path = raw
+		req.Recursive = c.Query("recursive") == "1" || strings.EqualFold(c.Query("recursive"), "true")
+	} else if !decodeOptional(c, &req) {
+		return
+	}
+	h.workspaceEditOperation(c, run, user, func(root string) error {
+		return runtime.DeleteWorkspacePath(root, req.Path, req.Recursive)
+	})
+}
+
+func (h *runsHandlers) workspaceRename(c *gin.Context) {
+	run, user, ok := h.workspaceEditActor(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		From      string `json:"from"`
+		To        string `json:"to"`
+		OldPath   string `json:"oldPath"`
+		NewPath   string `json:"newPath"`
+		Overwrite bool   `json:"overwrite"`
+	}
+	if !decode(c, &req) {
+		return
+	}
+	oldPath, newPath := req.From, req.To
+	if oldPath == "" {
+		oldPath = req.OldPath
+	}
+	if newPath == "" {
+		newPath = req.NewPath
+	}
+	h.workspaceEditOperation(c, run, user, func(root string) error {
+		return runtime.RenameWorkspacePath(root, oldPath, newPath, req.Overwrite)
+	})
+}
+
+func (h *runsHandlers) runnerTransport() engine.RunnerRequestFunc {
+	if h.runnerControls == nil {
+		return engine.UnavailableRunnerTransport
+	}
+	return h.runnerControls.requestWorkspace
+}
+
+func (h *runsHandlers) workspaceEditOperation(c *gin.Context, run domain.Run, user int64, edit func(string) error) {
+	if h.engine.RuntimeFor(run).Kind() == engine.WorkspaceRuntimeRunner {
+		c.JSON(http.StatusConflict, gin.H{"error": unsupportedRunnerEditMessage})
+		return
+	}
+	release := h.acquireWorkspaceFileSlot(c, run.ID)
+	if release == nil {
+		return
+	}
+	defer release()
+	err := h.withPreparedWorkspaceWriter(c, run.ID, user, func(prepared domain.Run) error {
+		rt := h.engine.RuntimeFor(prepared)
+		if rt.Kind() == engine.WorkspaceRuntimeRunner {
+			return errors.New(unsupportedRunnerEditMessage)
+		}
+		if !rt.SupportsDirectHostFS() {
+			if _, reason := h.engine.LocalRunWorkspace(prepared); reason != "" {
+				return errors.New(reason)
+			}
+			return errors.New(unsupportedRunnerEditMessage)
+		}
+		return nil
+	}, func(locked domain.Run) error {
+		root, reason := h.engine.LocalRunWorkspace(locked)
+		if reason != "" {
+			return fmt.Errorf("%s", reason)
+		}
+		return edit(root)
+	})
+	if err != nil {
+		status := http.StatusConflict
+		if errors.Is(err, os.ErrNotExist) {
+			status = http.StatusNotFound
+		}
+		c.JSON(status, gin.H{"error": err.Error()})
+		return
+	}
+	if h.engine != nil {
+		h.engine.AppendRunEvent(run.ID, "workspace.changed", "工作区文件已修改，之前的检查仅供历史参考")
+	}
+	c.JSON(200, gin.H{"ok": true})
+}
+
 func (h *runsHandlers) workspaceTakeover(c *gin.Context) {
 	run, user, ok := h.workspaceEditActor(c)
 	if !ok {
@@ -100,47 +216,38 @@ func (h *runsHandlers) workspaceWrite(c *gin.Context) {
 		return
 	}
 	var sha string
-	runnerID := h.engine.RunExecutionRunner(run)
-	if runnerID == "" {
+	rt := h.engine.RuntimeForWithTransport(run, h.runnerTransport())
+	if rt.Kind() != engine.WorkspaceRuntimeRunner {
 		release := h.acquireWorkspaceFileSlot(c, run.ID)
 		if release == nil {
 			return
 		}
 		defer release()
 	}
-	err := h.withWorkspaceWriter(c, run.ID, user, func(locked domain.Run) error {
-		if runnerID != "" {
-			if h.runnerControls == nil {
-				return fmt.Errorf("执行端未连接")
-			}
-			ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
-			defer cancel()
-			response, err := h.runnerControls.requestWorkspace(ctx, runnerID, domain.RunnerWorkspaceRequest{RunID: runnerWorkspaceRunID(locked), RunStatus: locked.Status, WorkspaceLayout: run.ExecutionContext.RunnerWorkspaceLayout, RunKind: mainBotWorkspaceMode(c, locked), ConcurrentEdit: humanWorkspaceEdit(c, locked), Operation: domain.RunnerWorkspaceOperationWrite, Path: req.Path, Content: req.Content, ExpectedSHA256: req.ExpectedSHA, TerminalOwner: user})
-			if err != nil {
-				return fmt.Errorf("执行端写入失败：%w", err)
-			}
-			if response.Error != "" {
-				return fmt.Errorf("%s", response.Error)
-			}
-			var result struct {
-				SHA string `json:"sha256"`
-			}
-			if err = json.Unmarshal(response.Payload, &result); err != nil {
-				return err
-			}
-			sha = result.SHA
-			return nil
-		}
-		root, reason := h.engine.LocalRunWorkspace(locked)
-		if reason != "" {
-			return fmt.Errorf("%s", reason)
-		}
+	err := h.withPreparedWorkspaceWriter(c, run.ID, user, func(prepared domain.Run) error {
+		rt = h.engine.RuntimeForWithTransport(prepared, h.runnerTransport())
+		return nil
+	}, func(locked domain.Run) error {
 		var err error
-		sha, err = runtime.WriteWorkspaceFile(root, req.Path, req.Content, req.ExpectedSHA)
+		sha, err = rt.WriteFile(c.Request.Context(), engine.WorkspaceWriteCall{
+			LockedRun:       locked,
+			RunnerRunID:     runnerWorkspaceRunID(locked),
+			WorkspaceLayout: locked.ExecutionContext.RunnerWorkspaceLayout,
+			RunKind:         mainBotWorkspaceMode(c, locked),
+			ConcurrentEdit:  humanWorkspaceEdit(c, locked),
+			UserID:          user,
+			Path:            req.Path,
+			Content:         req.Content,
+			ExpectedSHA:     req.ExpectedSHA,
+		})
 		return err
 	})
 	if err != nil {
-		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		status := http.StatusConflict
+		if errors.Is(err, os.ErrNotExist) {
+			status = http.StatusNotFound
+		}
+		c.JSON(status, gin.H{"error": err.Error()})
 		return
 	}
 	if h.engine != nil {
@@ -153,13 +260,32 @@ func (h *runsHandlers) workspaceWrite(c *gin.Context) {
 // from the task panel: platform admins, the project owner, anyone on an
 // unowned project without members, and non-viewer project members.
 func (h *runsHandlers) workspaceEditAllowed(r *http.Request, run domain.Run, userID int64) bool {
+	login := ""
+	if user, ok := h.requestUser(r, true); ok && user != nil {
+		login = user.LoginName
+	}
+	return h.workspaceEditAllowedForUser(run, userID, login)
+}
+
+func (h *runsHandlers) workspaceEditAllowedForUser(run domain.Run, userID int64, login string) bool {
 	if run.IsPersonalWorkspace() {
 		return userID > 0 && userID == run.ExecutionContext.ResponsibleUserID
 	}
-	if h.isPlatformAdmin(r) {
+	if h.isPlatformAdminLogin(login) {
 		return true
 	}
-	project, ok := h.repo.Project(run.ExecutionContext.ProjectID)
+	projectID := ""
+	if issue, ok := h.repo.Issue(run.ExecutionContext.IssueID); ok {
+		projectID = issue.ProjectID
+	}
+	projectID = domain.RunProjectID(run, projectID)
+	if projectID == "" && run.ID != "" {
+		projectID, _ = h.repo.RunWorkflowProjectID(run.ID)
+	}
+	if projectID == "" {
+		return userID > 0 && userID == run.ExecutionContext.ResponsibleUserID
+	}
+	project, ok := h.repo.Project(projectID)
 	if !ok {
 		return false
 	}
@@ -195,75 +321,63 @@ func (h *runsHandlers) workspaceTerminal(c *gin.Context) {
 	if !decode(c, &req) {
 		return
 	}
-	runnerID := h.engine.RunExecutionRunner(run)
-	remoteHost := h.engine.WorkspaceRemoteHost(run)
-	var trustedRequest domain.RunnerWorkspaceRequest
-	if runnerID != "" || remoteHost {
-		var err error
-		trustedRequest, err = h.engine.TrustedWorkspaceRequest(run.ID, domain.RunnerWorkspaceRequest{RunID: run.ID, Operation: domain.RunnerWorkspaceOperationTerminal, Terminal: &req, TerminalOwner: user})
-		if err != nil {
-			c.JSON(409, gin.H{"error": err.Error()})
-			return
-		}
-	}
 	var result any
 	launch := func() error {
-		ctx := c.Request.Context()
+		var rt engine.WorkspaceRuntime
+		var trustedRequest domain.RunnerWorkspaceRequest
 		var credentials runtime.TerminalGitCredentials
-		if req.Operation == "open" {
-			if runnerID == "" && !remoteHost {
-				credentials = h.engine.WorkspaceTerminalGitCredentials(ctx, run, user)
+		var preparedRun domain.Run
+		callCtx := c.Request.Context()
+		beforeLock := func(prepared domain.Run) error {
+			preparedRun = prepared
+			rt = h.engine.RuntimeForWithTransport(prepared, h.runnerTransport())
+			if rt.Remote() {
+				var err error
+				trustedRequest, err = h.engine.TrustedWorkspaceRequest(prepared.ID, domain.RunnerWorkspaceRequest{RunID: prepared.ID, Operation: domain.RunnerWorkspaceOperationTerminal, Terminal: &req, TerminalOwner: user})
+				if err != nil {
+					return err
+				}
 			}
-			var preparationKeys map[string]string
-			if trustedRequest.PreparationInvocation != nil {
-				preparationKeys = trustedRequest.PreparationInvocation.GitSSHKeys
+			if req.Operation == "open" {
+				if !rt.Remote() {
+					credentials = h.engine.WorkspaceTerminalGitCredentials(callCtx, prepared, user)
+				}
+				var preparationKeys map[string]string
+				if trustedRequest.PreparationInvocation != nil {
+					preparationKeys = trustedRequest.PreparationInvocation.GitSSHKeys
+				}
+				callCtx = gitwork.WithSSHKnownHostsLookup(callCtx, h.repo.PlatformSSHKnownHosts)
+				callCtx = gitwork.SnapshotSSHKnownHostsLookup(callCtx, credentials.SSHKeys, trustedRequest.TerminalGitSSHKeys, preparationKeys)
 			}
-			ctx = gitwork.WithSSHKnownHostsLookup(ctx, h.repo.PlatformSSHKnownHosts)
-			ctx = gitwork.SnapshotSSHKnownHostsLookup(ctx, credentials.SSHKeys, trustedRequest.TerminalGitSSHKeys, preparationKeys)
+			return nil
 		}
-		return h.withWorkspaceWriter(c, run.ID, user, func(locked domain.Run) error {
+		return h.withPreparedWorkspaceWriter(c, run.ID, user, beforeLock, func(locked domain.Run) error {
 			req.ExpiresAt = locked.WorkspaceEditUntil
 			trustedRequest.RunID = runnerWorkspaceRunID(locked)
 			trustedRequest.RunStatus = locked.Status
 			trustedRequest.WorkspaceLayout = locked.ExecutionContext.RunnerWorkspaceLayout
 			trustedRequest.RunKind = mainBotWorkspaceMode(c, locked)
 			trustedRequest.ConcurrentEdit = humanWorkspaceEdit(c, locked)
-			if runnerID != "" {
-				if h.runnerControls == nil {
-					return fmt.Errorf("执行端未连接")
-				}
-				ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-				defer cancel()
-
-				response, err := h.runnerControls.requestWorkspace(ctx, runnerID, trustedRequest)
-				if err != nil {
-					return err
-				}
-				if response.Error != "" {
-					// The runner refuses a busy open before creating a PTY, so a
-					// caller may retry it like any other workspace_busy answer.
-					if req.Operation == "open" && response.Code == domain.WorkspaceErrorBusy {
-						return fmt.Errorf("%w（%s）", repo.ErrWorkspaceInUse, response.Error)
-					}
-					return fmt.Errorf("%s", response.Error)
-				}
-				result = json.RawMessage(response.Payload)
-				return nil
+			reply, err := rt.Terminal(callCtx, engine.WorkspaceTerminalCall{
+				Run:            preparedRun,
+				LockedRun:      locked,
+				UserID:         user,
+				Pool:           &h.terminals,
+				Scope:          fmt.Sprintf("%s:%d", run.ID, user),
+				Request:        req,
+				TrustedRequest: trustedRequest,
+				Credentials:    credentials,
+				RemoteCtx:      c.Request.Context(),
+			})
+			if err != nil {
+				return err
 			}
-			if remoteHost {
-				response, err := h.engine.ForwardPreparedWorkspaceRequest(c.Request.Context(), locked, trustedRequest)
-				if err != nil {
-					return err
-				}
-				if response.Error != "" {
-					return fmt.Errorf("%s", response.Error)
-				}
-				result = json.RawMessage(response.Payload)
-				return nil
+			if reply.Local != nil {
+				result = *reply.Local
+			} else {
+				result = reply.Raw
 			}
-			r, err := h.engine.HandlePreparedWorkspaceTerminal(ctx, run, &h.terminals, fmt.Sprintf("%s:%d", run.ID, user), req, credentials)
-			result = r
-			return err
+			return nil
 		})
 	}
 	var err error
@@ -288,26 +402,14 @@ func (h *runsHandlers) workspaceTerminal(c *gin.Context) {
 	c.JSON(200, result)
 }
 func (h *runsHandlers) closeWorkspaceTerminals(ctx context.Context, run domain.Run, user int64) error {
-	h.terminals.CloseScope(fmt.Sprintf("%s:%d", run.ID, user))
-	if runnerID := h.engine.RunExecutionRunner(run); runnerID != "" {
-		if h.runnerControls == nil {
-			return fmt.Errorf("执行端未连接，暂不能结束编辑")
-		}
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		req := domain.WorkspaceTerminalRequest{Operation: "close-all"}
-		response, err := h.runnerControls.requestWorkspace(ctx, runnerID, domain.RunnerWorkspaceRequest{RunID: runnerWorkspaceRunID(run), RunStatus: run.Status, WorkspaceLayout: run.ExecutionContext.RunnerWorkspaceLayout, Operation: domain.RunnerWorkspaceOperationTerminal, Terminal: &req, TerminalOwner: user})
-		if err != nil {
-			return err
-		}
-		if response.Error != "" {
-			return fmt.Errorf("%s", response.Error)
-		}
-	}
-	return nil
+	return h.engine.RuntimeForWithTransport(run, h.runnerTransport()).CloseTerminals(ctx, run, runnerWorkspaceRunID(run), user, &h.terminals)
 }
 
 func (h *runsHandlers) withWorkspaceWriter(c *gin.Context, runID string, user int64, fn func(domain.Run) error) error {
+	return h.withPreparedWorkspaceWriter(c, runID, user, nil, fn)
+}
+
+func (h *runsHandlers) withPreparedWorkspaceWriter(c *gin.Context, runID string, user int64, beforeLock func(domain.Run) error, fn func(domain.Run) error) error {
 	ctx := c.Request.Context()
 	token := engine.ConversationWorkspaceToken(ctx, runID)
 	if h.engine != nil && token == "" {
@@ -326,6 +428,22 @@ func (h *runsHandlers) withWorkspaceWriter(c *gin.Context, runID string, user in
 		if _, err := h.engine.PrepareConversationWorkspace(ctx, runID, token); err != nil {
 			return err
 		}
+	}
+	prepared, ok := h.repo.RunState(runID)
+	if !ok {
+		return fmt.Errorf("运行不存在")
+	}
+	if beforeLock != nil {
+		if err := beforeLock(prepared); err != nil {
+			return err
+		}
+	}
+	if h.engine != nil && !h.engine.RuntimeForWithTransport(prepared, h.runnerTransport()).SupportsDirectHostFS() {
+		checked, err := h.repo.CheckWorkspaceWriter(runID, user, mainBotWorkspaceRun(ctx) == runID)
+		if err != nil {
+			return err
+		}
+		return fn(checked)
 	}
 	if mainBotWorkspaceRun(ctx) == runID {
 		return h.repo.WithMainBotWorkspace(runID, user, fn)

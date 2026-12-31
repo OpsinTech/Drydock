@@ -1486,7 +1486,7 @@ function evoSOPDrawTrendChart(view) {
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     for (const s of series) {
-      const col = tok(s.colorToken, '#7b61ff');
+      const col = tok(s.colorToken, '#1677ff');
       ctx.fillStyle = col;
       ctx.fillRect(lx, 10, 12, 3);
       ctx.fillStyle = cText;
@@ -1496,7 +1496,7 @@ function evoSOPDrawTrendChart(view) {
   }
 
   for (const s of series) {
-    const col = tok(s.colorToken, '#7b61ff');
+    const col = tok(s.colorToken, '#1677ff');
     const coords = s.values.map((v, i) => v != null ? [xAt(i), yAt(v), v] : null).filter(Boolean);
     if (!coords.length) continue;
 

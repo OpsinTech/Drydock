@@ -86,7 +86,7 @@ function scheduleLatestExecutionAction(job){
     return {kind:'session',sessionId,projectId:job.projectId,label:failed?'查看失败会话 ↗':'查看最近执行 ↗',tone:failed?'error':'success'};
   }
   if(knownTime(job.lastRunAt)||running){
-    return {kind:'executions',jobId:job.id,label:running?'查看执行记录':job.lastSessionGone?'执行记录（会话已清理）':'查看执行记录',tone:'neutral'};
+    return {kind:'executions',jobId:job.id,label:running?'查看调度记录':job.lastSessionGone?'调度记录（会话已清理）':'查看调度记录',tone:'neutral'};
   }
   return null;
 }
@@ -590,7 +590,7 @@ function scheduleSessionModeHint(job){
   const fixed=f.elements.sessionMode.value==='fixed';
   const keepField=$('#scheduleSessionKeepField');if(keepField)keepField.hidden=fixed;
   const pinned=fixed&&job.sessionMode==='fixed'&&job.fixedSessionId&&job.projectId===state.projectFilter?job.fixedSessionId:'';
-  if(!fixed){hint.textContent='每次执行各开一个会话，可在执行记录里打开。';return}
+  if(!fixed){hint.textContent='每次执行各开一个会话，可在调度记录里打开。';return}
   hint.innerHTML=pinned
     ?`每次执行都接着同一个会话，带上之前的上下文。<a href="${escapeHTML(scheduleExecConversationURL({projectId:job.projectId,sessionId:pinned}))}" target="_blank" rel="noopener" data-open-fixed-session>打开当前会话 ↗</a>`
     :'每次执行都接着同一个会话，带上之前的上下文。首次执行时创建这个会话；会话被删除后会重新创建。';
@@ -778,6 +778,7 @@ function renderScheduleJobs(){
     const liveJob=editingId?(state.data.scheduleJobs||[]).find(j=>j.id===editingId):null;
     renderScheduleLatestExecBar(liveJob||null);
   }
+  if(typeof updateRailStatusBadges==='function')updateRailStatusBadges();
   startScheduleJobPoll();
 }
 // The schedule is started and stopped on the row, not in the editor.
@@ -812,7 +813,7 @@ async function toggleScheduleJobEnabled(input){
 function scheduleRowMenuHTML(j){
   const id=escapeHTML(j.id);
   const item=(attr,label,icon,cls='')=>`<button type="button" role="menuitem" tabindex="-1" class="schedule-row-menu-item${cls}" ${attr}="${id}"><svg class="agent-icon harness-icon" data-icon="${icon}" width="16" height="16" aria-hidden="true" focusable="false"></svg><span>${label}</span></button>`;
-  return `<span class="schedule-row-more"><button type="button" class="button ghost small schedule-row-more-btn" data-schedule-menu="${id}" aria-label="${escapeHTML(lfT(`更多操作：${j.name}`,`More actions: ${j.name}`))}" data-i18n-data aria-haspopup="menu" aria-expanded="false"><svg class="agent-icon harness-icon" data-icon="more-horizontal" width="16" height="16" aria-hidden="true" focusable="false"></svg></button><span class="schedule-row-menu" role="menu" data-menu-for="${id}" hidden>${item('data-edit-schedule','编辑','edit')}${item('data-schedule-history','执行记录','history')}${sharedScheduleRowMenuItem(j,item)}<span class="schedule-row-menu-sep" role="separator"></span>${item('data-delete-schedule','删除','trash',' is-danger')}</span></span>`;
+  return `<span class="schedule-row-more"><button type="button" class="button ghost small schedule-row-more-btn" data-schedule-menu="${id}" aria-label="${escapeHTML(lfT(`更多操作：${j.name}`,`More actions: ${j.name}`))}" data-i18n-data aria-haspopup="menu" aria-expanded="false"><svg class="agent-icon harness-icon" data-icon="more-horizontal" width="16" height="16" aria-hidden="true" focusable="false"></svg></button><span class="schedule-row-menu" role="menu" data-menu-for="${id}" hidden>${item('data-edit-schedule','编辑','edit')}${item('data-schedule-history','调度记录','history')}${sharedScheduleRowMenuItem(j,item)}<span class="schedule-row-menu-sep" role="separator"></span>${item('data-delete-schedule','删除','trash',' is-danger')}</span></span>`;
 }
 function closeScheduleRowMenus({restore=false}={}){
   document.querySelectorAll('.schedule-row-menu:not([hidden])').forEach(menu=>{

@@ -14,6 +14,7 @@ import { definitionTarget, actionName, isWorkflowDocument } from "./platform.js"
 import { displayCopy, uiText } from "./display-copy.js";
 import { useArtifactPanelLayout } from "./useArtifactPanelLayout";
 import "./artifact-panel.css";
+import "./artifact-preview.css";
 
 const FileText = (props) => <HarnessIcon name="doc" {...props} />;
 const FileImage = (props) => <HarnessIcon name="image" {...props} />;
@@ -196,11 +197,25 @@ export default function ArtifactPanel({
   onBrowserRequestHandled = () => {},
   onAddElement = null,
   onPrepareWorkflowDraft = null,
+  ideFileRequest = null,
+  onIdeFileRequestHandled = () => {},
+  onOpenInIDE = null,
+  onCiteFile = null,
 }) {
   const root = useRef(null);
   const searchInput = useRef(null);
   const [nodeId, setNodeId] = useState(selected?.nodeId || null);
   const [search, setSearch] = useState("");
+  const [category, setCategory] = useState("all");
+  const [codeExpanded, setCodeExpanded] = useState(false);
+  // Keep one live container per workspace run per tab. Only the tab actually
+  // visited is mounted: a run with no browser use must not spin up the vscode
+  // iframe (three eager iframes per run) just because the panel is open.
+  const [keptRuns, setKeptRuns] = useState(() => ({
+    changes: workspaceRunId && view === "changes" ? workspaceRunId : "",
+    ide: workspaceRunId && view === "ide" ? workspaceRunId : "",
+    browser: workspaceRunId && view === "browser" ? workspaceRunId : "",
+  }));
   const browsing = view === "browser";
   const coding = view === "ide";
   const listView = view !== "changes" && !browsing && !coding;
@@ -269,6 +284,41 @@ export default function ArtifactPanel({
     [selected?.id, selected?.nodeId],
   );
   useEffect(() => setSearch(""), [chat.session?.id]);
+  useEffect(() => setCategory("all"), [chat.session?.id]);
+  // Keep one live container per workspace run per tab. An empty run id drops
+  // every container so closing or switching conversations stops the browser and
+  // releases its iframe; switching tabs only hides the kept container. A tab is
+  // mounted the first time it is visited and then stays alive.
+  useEffect(() => {
+    const tab = view === "changes" ? "changes" : view === "ide" ? "ide" : view === "browser" ? "browser" : "";
+    setKeptRuns((old) => {
+      if (!workspaceRunId) return { changes: "", ide: "", browser: "" };
+      const next = { ...old };
+      // A container belongs to one run: a stale run id is dropped, not reused.
+      for (const slot of ["changes", "ide", "browser"])
+        if (next[slot] && next[slot] !== workspaceRunId) next[slot] = "";
+      if (tab) next[tab] = workspaceRunId;
+      return next;
+    });
+  }, [workspaceRunId, view]);
+  // The effect above lands after the first paint of a newly selected tab, so
+  // also derive what to mount synchronously; otherwise the first frame of the
+  // IDE/browser tab is an empty state that immediately remounts.
+  const liveTab =
+    view === "changes" || view === "ide" || view === "browser" ? view : "";
+  const keptFor = (slot) => {
+    const value = liveTab === slot ? workspaceRunId : keptRuns[slot];
+    return value && value === workspaceRunId ? value : "";
+  };
+  const mountChangeRun = keptFor("changes");
+  const mountIDERun = keptFor("ide");
+  const mountBrowserRun = keptFor("browser");
+  // Which tab each kept container belongs to. Visibility is decided by the
+  // selected view alone, so a tab still explains itself before a workspace
+  // exists; the kept run id only decides whether the live container is mounted.
+  const runChange = view === "changes";
+  const runIDE = coding;
+  const runBrowser = browsing;
   const selectedRun =
     selected?.kind === "run"
       ? runs.find((run) => run.id === selected.runId)
@@ -286,6 +336,27 @@ export default function ArtifactPanel({
   const items = artifacts.filter(
     (artifact) => !artifact.draft && !artifact.asset && !artifact.external,
   );
+  // Only text formats the workspace file endpoint can serve are previewable: it
+  // rejects binary bodies, so an image here would only ever render an error.
+  const previewable = /\.(md|mdx|html|htm|svg|json|ya?ml|txt)$/i;
+  const workspaceFiles = (workspaceChanges?.files || [])
+    .filter((file) => file.status !== "D" && previewable.test(file.path))
+    .map((file) => ({
+      id: `workspace-file:${workspaceRunId}:${file.path}`,
+      kind: /\.html?$/i.test(file.path)
+        ? "html"
+        : /\.svg$/i.test(file.path)
+          ? "svg"
+          : "attachment",
+      name: file.path.split("/").pop() || file.path,
+      source: "工作区产出",
+      // No url: the file endpoint answers a JSON envelope, so href-downloading
+      // it would save that envelope and an iframe could not render it. Content
+      // comes from workspaceFile and downloads go through a Blob.
+      workspaceFile: { runId: workspaceRunId, path: file.path },
+    }));
+  const codeSnippets = items.filter((artifact) => artifact.kind === "code");
+  const deliverables = items.filter((artifact) => artifact.kind !== "code");
   const definitions = artifacts.filter((artifact) =>
     definitionTarget(artifact, projectId),
   );
@@ -300,8 +371,77 @@ export default function ArtifactPanel({
   const mergeRequests = artifacts.filter(
     (artifact) => artifact.kind === "merge-request" && artifact.url,
   );
+  // Links are standalone extra artifacts (e.g. a draft-free external URL that
+  // is not already listed as a deliverable). All previewable, selectable items
+  // share one list so preview navigation counts and cycles every one of them.
+  const links = artifacts.filter(
+    (artifact) =>
+      (artifact.external || artifact.url || artifact.kind === "html") &&
+      !artifact.draft &&
+      !artifact.asset &&
+      !items.includes(artifact) &&
+      !definitions.includes(artifact) &&
+      !operations.includes(artifact) &&
+      !mergeRequests.includes(artifact) &&
+      !artifact.workspaceFile,
+  );
+  const previewItems = [
+    ...codeSnippets,
+    ...deliverables,
+    ...links,
+    ...workspaceFiles,
+    ...definitions,
+    ...operations,
+    ...mergeRequests,
+  ];
+  const previewIndex = selected
+    ? previewItems.findIndex((item) => item.id === selected.id)
+    : -1;
+  const previewNav = (step) => {
+    if (!previewItems.length || previewIndex < 0) return;
+    const next =
+      (previewIndex + step + previewItems.length) % previewItems.length;
+    setSelected(previewItems[next]);
+  };
+  // One predicate drives both the pill counts and the rendered rows, so a row
+  // can never be counted under a category that then filters it out.
+  const matchesCategory = (artifact, value) => {
+    if (value === "all") return true;
+    // Workspace files have their own pill; letting them into "files" would
+    // double-count them.
+    if (value === "files")
+      return (
+        !artifact.workspaceFile &&
+        (["html", "svg", "mermaid", "attachment", "slides", "ppt"].includes(
+          artifact.kind,
+        ) ||
+          (Boolean(artifact.external || artifact.url) &&
+            artifact.kind !== "merge-request" &&
+            !artifact.draft &&
+            !artifact.asset))
+      );
+    if (value === "workspace") return !!artifact.workspaceFile;
+    if (value === "merge-requests") return artifact.kind === "merge-request";
+    if (value === "loops")
+      return ["sop", "role"].includes(artifact.kind) || !!artifact.draft;
+    return artifact.kind === "code";
+  };
+  const categoryMatches = (artifact) => matchesCategory(artifact, category);
+  const allArtifacts = [
+    ...codeSnippets,
+    ...deliverables,
+    ...links,
+    ...workspaceFiles,
+    ...definitions,
+    ...operations,
+    ...mergeRequests,
+  ];
+  const hasNonCode = allArtifacts.some((artifact) => artifact.kind !== "code");
   const count =
-    items.length +
+    codeSnippets.length +
+    deliverables.length +
+    links.length +
+    workspaceFiles.length +
     definitions.length +
     operations.length +
     mergeRequests.length +
@@ -323,19 +463,52 @@ export default function ArtifactPanel({
       artifact.asset?.status,
       ...displayTerms(group, artifact.draft?.tool && actionName(artifact.draft.tool)),
     );
-  const visibleItems = items.filter((artifact) =>
-    matchesArtifact(artifact, "文件"),
+  const visibleItems = deliverables.filter((artifact) =>
+    matchesArtifact(artifact, "文件") && categoryMatches(artifact),
   );
+  const visibleLinks = links.filter((artifact) =>
+    matchesArtifact(artifact, "文件与网页") && categoryMatches(artifact),
+  );
+  const visibleWorkspaceFiles = workspaceFiles.filter((artifact) =>
+    matchesArtifact(artifact, "工作区产出") && categoryMatches(artifact),
+  );
+  const visibleCodeSnippets = codeSnippets.filter((artifact) =>
+    matchesArtifact(artifact, "代码片段") && categoryMatches(artifact),
+  );
+  const snippetExpanded =
+    codeExpanded || category === "code" || Boolean(query) || !hasNonCode;
+  // Only categories this conversation actually has are worth a pill: an empty
+  // pill row under an empty list is just noise. Counts come from the same
+  // predicate the list uses, so a pill's number always matches its rows.
+  const countIn = (value, group) =>
+    group.filter((artifact) => matchesCategory(artifact, value)).length;
+  const activeCategories = [
+    ["files", "文件与网页", countIn("files", deliverables) + countIn("files", links)],
+    ["workspace", "工作区产出", countIn("workspace", workspaceFiles)],
+    ["merge-requests", "合并请求", countIn("merge-requests", mergeRequests)],
+    [
+      "loops",
+      "LOOP 与记录",
+      countIn("loops", definitions) +
+        countIn("loops", operations) +
+        countIn("loops", runs.map(() => ({ kind: "sop", draft: {} }))) +
+        countIn("loops", subagents.map(() => ({ kind: "sop", draft: {} }))),
+    ],
+    ["code", "代码片段", countIn("code", codeSnippets)],
+  ]
+    .filter(([, , count]) => count > 0)
+    .map(([value, label]) => [value, label]);
   const visibleDefinitions = definitions.filter((artifact) =>
-    matchesArtifact(artifact, "LOOP 与角色"),
+    matchesArtifact(artifact, "LOOP 与角色") && categoryMatches(artifact),
   );
   const visibleOperations = operations.filter((artifact) =>
-    matchesArtifact(artifact, "待确认操作"),
+    matchesArtifact(artifact, "待确认操作") && categoryMatches(artifact),
   );
   const visibleMergeRequests = mergeRequests.filter((artifact) =>
-    matches(artifact.name, artifact.source, artifact.url, ...displayTerms("合并请求")),
+    matches(artifact.name, artifact.source, artifact.url, ...displayTerms("合并请求")) && categoryMatches(artifact),
   );
   const visibleRuns = runs.filter((run) =>
+    categoryMatches({ kind: "sop", draft: {} }) &&
     matches(
       run.id,
       run.workflowSnapshot?.name,
@@ -347,6 +520,7 @@ export default function ArtifactPanel({
     ),
   );
   const visibleSubagents = subagents.filter((agent) =>
+    categoryMatches({ kind: "sop", draft: {} }) &&
     matches(
       subagentName(agent),
       agent.subagent,
@@ -362,6 +536,9 @@ export default function ArtifactPanel({
   );
   const matchCount =
     visibleItems.length +
+    visibleLinks.length +
+    visibleWorkspaceFiles.length +
+    visibleCodeSnippets.length +
     visibleDefinitions.length +
     visibleOperations.length +
     visibleMergeRequests.length +
@@ -522,9 +699,20 @@ export default function ArtifactPanel({
                 <span>返回聊天</span>
               </button>
             ) : (
-              <IconButton label="关闭产物侧栏" onClick={onClose}>
-                <X size={16} />
-              </IconButton>
+              <>
+                <IconButton
+                  label={layout.covered ? "还原产物侧栏" : "全屏产物侧栏"}
+                  onClick={layout.toggleCovered}
+                >
+                  <HarnessIcon
+                    name={layout.covered ? "expand" : "preview-expand"}
+                    size={16}
+                  />
+                </IconButton>
+                <IconButton label="关闭产物侧栏" onClick={onClose}>
+                  <X size={16} />
+                </IconButton>
+              </>
             )}
           </div>
         </header>
@@ -538,6 +726,27 @@ export default function ArtifactPanel({
               <ChevronLeft size={14} />
               <span>{nodeId ? "返回流程节点" : "返回产物列表"}</span>
             </button>
+            {!nodeId && !selectedAgent && previewIndex >= 0 && previewItems.length > 1 ? (
+              <div className="artifact-preview-nav" role="group" aria-label="切换产物预览">
+                <button
+                  type="button"
+                  aria-label="上一个预览"
+                  onClick={() => previewNav(-1)}
+                >
+                  <ChevronLeft size={14} />
+                </button>
+                <span>
+                  {previewIndex + 1}/{previewItems.length}
+                </span>
+                <button
+                  type="button"
+                  aria-label="下一个预览"
+                  onClick={() => previewNav(1)}
+                >
+                  <ChevronRight size={14} />
+                </button>
+              </div>
+            ) : null}
             {prepareWorkflowDraft && selected?.kind === "attachment" && isWorkflowDocument(selected.name) ? (
               <button type="button" className="artifact-preview-back"
                 onClick={() => prepareWorkflowDraft({ attachment: selected })}>
@@ -603,54 +812,89 @@ export default function ArtifactPanel({
             ) : null}
           </div>
         ) : null}
-        {view === "changes" ? (
-          <div className="artifact-panel-content">
-            <ChangesPanel key={workspaceRunId} changes={workspaceChanges}
-              onPrepareWorkflowDraft={prepareWorkflowDraft} />
+        {!listView || selected || !count || activeCategories.length < 2 ? null : (
+          <div className="artifact-category-pills" role="group" aria-label="产物分类">
+            {[["all", "全部"]].concat(activeCategories).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                className={category === value ? "is-active" : ""}
+                aria-pressed={category === value}
+                onClick={() => setCategory(value)}
+              >
+                {label}
+              </button>
+            ))}
           </div>
-        ) : null}
-        {coding ? (
-          <div className="artifact-panel-content workspace-ide-content">
-            {workspaceRunId && open ? (
-              <WorkspaceIDE
-                key={workspaceRunId}
-                runId={workspaceRunId}
-                onMaximize={layout.compact ? undefined : layout.toggleCovered}
-              />
-            ) : (
-              <div className="agent-browser-empty" role="status">
-                <HarnessIcon name="stage-ide" size={28} />
-                <p>本次会话还没有工作区。让助手打开工作区后，可以在这里用 VS Code 浏览和编辑它的代码。</p>
-              </div>
-            )}
-          </div>
-        ) : null}
-        {browsing ? (
-          <div className="artifact-panel-content agent-browser-content">
-            {workspaceRunId && open ? (
-              <AgentBrowser
-                key={workspaceRunId}
-                runId={workspaceRunId}
-                request={browserRequest}
-                onRequestHandled={onBrowserRequestHandled}
-                onAddElement={
-                  onAddElement &&
-                  ((ref) => {
-                    onAddElement(ref);
-                    // A compact panel covers the composer: go back so the
-                    // new chip is in view.
-                    if (layout.compact) onClose();
-                  })
-                }
-              />
-            ) : (
-              <div className="agent-browser-empty" role="status">
-                <HarnessIcon name="stage-browser" size={28} />
-                <p>本次会话还没有工作区。让助手打开工作区或网页后，可以在这里实时查看和操作它用的浏览器。</p>
-              </div>
-            )}
-          </div>
-        ) : null}
+        )}
+        <div
+          className="artifact-panel-content artifact-panel-keep-alive"
+          hidden={!runChange}
+          inert={!runChange}
+          aria-hidden={!runChange || undefined}
+        >
+          {mountChangeRun || runChange ? (
+            <ChangesPanel
+              key={`changes-${mountChangeRun || "empty"}`}
+              changes={workspaceChanges}
+              onPrepareWorkflowDraft={prepareWorkflowDraft}
+              onOpenInIDE={onOpenInIDE}
+              onCiteFile={onCiteFile}
+            />
+          ) : null}
+        </div>
+        <div
+          className="artifact-panel-content workspace-ide-content artifact-panel-keep-alive"
+          hidden={!runIDE}
+          inert={!runIDE}
+          aria-hidden={!runIDE || undefined}
+        >
+          {mountIDERun ? (
+            <WorkspaceIDE
+              key={`ide-${mountIDERun}`}
+              runId={mountIDERun}
+              active={runIDE && open}
+              openFileRequest={runIDE ? ideFileRequest : null}
+              onOpenFileHandled={onIdeFileRequestHandled}
+              onMaximize={layout.compact ? undefined : layout.toggleCovered}
+            />
+          ) : runIDE ? (
+            <div className="agent-browser-empty" role="status">
+              <HarnessIcon name="stage-ide" size={28} />
+              <p>本次会话还没有工作区。让助手打开工作区后，可以在这里用 VS Code 浏览和编辑它的代码。</p>
+            </div>
+          ) : null}
+        </div>
+        <div
+          className="artifact-panel-content agent-browser-content artifact-panel-keep-alive"
+          hidden={!runBrowser}
+          inert={!runBrowser}
+          aria-hidden={!runBrowser || undefined}
+        >
+          {mountBrowserRun ? (
+            <AgentBrowser
+              key={`browser-${mountBrowserRun}`}
+              runId={mountBrowserRun}
+              active={runBrowser && open}
+              request={runBrowser ? browserRequest : null}
+              onRequestHandled={onBrowserRequestHandled}
+              onAddElement={
+                onAddElement &&
+                ((ref) => {
+                  onAddElement(ref);
+                  // A compact panel covers the composer: go back so the
+                  // new chip is in view.
+                  if (layout.compact) onClose();
+                })
+              }
+            />
+          ) : runBrowser ? (
+            <div className="agent-browser-empty" role="status">
+              <HarnessIcon name="stage-browser" size={28} />
+              <p>本次会话还没有工作区。让助手打开工作区或网页后，可以在这里实时查看和操作它用的浏览器。</p>
+            </div>
+          ) : null}
+        </div>
         {!listView ? null : (
         <div className="artifact-panel-content">
           {selectedRun ? (
@@ -727,10 +971,34 @@ export default function ArtifactPanel({
                   {visibleMergeRequests.map(row)}
                 </section>
               ) : null}
-              {visibleItems.length ? (
+              {visibleItems.length || visibleLinks.length ? (
                 <section className="artifact-section">
-                  <h3>文件</h3>
-                  {visibleItems.map(row)}
+                  <h3>文件与网页</h3>
+                  {[...visibleItems, ...visibleLinks].map(row)}
+                </section>
+              ) : null}
+              {visibleWorkspaceFiles.length ? (
+                <section className="artifact-section">
+                  <h3>工作区产出</h3>
+                  {visibleWorkspaceFiles.map(row)}
+                </section>
+              ) : null}
+              {visibleCodeSnippets.length ? (
+                <section className="artifact-section artifact-code-section">
+                  <button
+                    type="button"
+                    className="artifact-section-toggle"
+                    aria-expanded={snippetExpanded}
+                    onClick={() => setCodeExpanded((value) => !value)}
+                  >
+                    <HarnessIcon
+                      name={snippetExpanded ? "chevron-down" : "chevron-right"}
+                      size={13}
+                    />
+                    <h3>代码片段</h3>
+                    <small>{visibleCodeSnippets.length}</small>
+                  </button>
+                  {snippetExpanded ? visibleCodeSnippets.map(row) : null}
                 </section>
               ) : null}
               {visibleDefinitions.length ? (

@@ -318,6 +318,10 @@ func prepareAssistantClaudeInvocation(o assistantEngineInvocationOpts) (assistan
 		}
 	}
 	command = runtime.PromptOnStdin(command, o.Prompt)
+	if tokens := runtime.ClaudeCodeModelMaxOutputTokens(o.User.Models, o.Model); tokens > 0 && tokens <= domain.MaxConfiguredOutputTokens {
+		// Claude Code has no output-cap flag; the cap travels in the environment.
+		command = runtime.WithCommandEnvironment(command, map[string]string{runtime.ClaudeMaxOutputTokensEnv: strconv.FormatInt(tokens, 10)})
+	}
 	return assistantCLIInvocation{
 		command:     command.WithClaudeBypassAccepted(),
 		credentials: runtime.RunCredentials{ClaudeCode: o.User},

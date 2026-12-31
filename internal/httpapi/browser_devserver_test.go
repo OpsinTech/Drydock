@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -33,7 +34,7 @@ func fakeHostBrowserIn(t *testing.T, runID, workspace string) {
 	t.Cleanup(devtools.Close)
 	_, rawPort, _ := net.SplitHostPort(strings.TrimPrefix(devtools.URL, "http://"))
 	port, _ := strconv.Atoi(rawPort)
-	dir := filepath.Join(os.TempDir(), "agentflow-browser", runID)
+	dir := filepath.Join(os.TempDir(), fmt.Sprintf("agentflow-browser-%d", os.Geteuid()), runID)
 	_ = os.RemoveAll(dir)
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -329,5 +330,61 @@ func TestParseDevFilePath(t *testing.T) {
 		if run != tc.run || file != tc.file || ok != tc.ok {
 			t.Fatalf("%s: %q %q %v", tc.path, run, file, ok)
 		}
+	}
+}
+
+func TestCORSAndDevServerStrayTargetNullOrigin(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	g := gin.New()
+	g.Use(cors(), securityHeaders())
+	g.GET("/preview/:id/*rest", func(c *gin.Context) { c.String(http.StatusOK, "ok") })
+	g.GET("/devpreview/:id/:port/*rest", func(c *gin.Context) { c.String(http.StatusOK, "ok") })
+	g.GET("/api/health", func(c *gin.Context) { c.String(http.StatusOK, "ok") })
+
+	serve := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "http://platform.test"+path, nil)
+		req.Header.Set("Origin", "null")
+		rec := httptest.NewRecorder()
+		g.ServeHTTP(rec, req)
+		return rec
+	}
+	for _, path := range []string{"/preview/run-1/index.html", "/devpreview/run-1/5173/index.html"} {
+		rec := serve(path)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s status = %d: %s", path, rec.Code, rec.Body.String())
+		}
+		if rec.Header().Get("Access-Control-Allow-Origin") != "null" ||
+			rec.Header().Get("Vary") != "Origin" ||
+			rec.Header().Get("Access-Control-Allow-Credentials") != "" ||
+			rec.Header().Get("X-Frame-Options") != "" ||
+			rec.Header().Get("Content-Security-Policy") != "" {
+			t.Fatalf("%s headers = %v", path, rec.Header())
+		}
+	}
+	if rec := serve("/api/health"); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "cross-origin request denied") {
+		t.Fatalf("/api/health Origin null = %d %q", rec.Code, rec.Body.String())
+	}
+
+	makeReq := func(referer, origin string) *http.Request {
+		req := httptest.NewRequest(http.MethodGet, "http://platform.test/app.js", nil)
+		req.Host = "platform.test"
+		req.Header.Set("Referer", referer)
+		req.Header.Set("Sec-Fetch-Site", "cross-site")
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		return req
+	}
+	if got, ok := devServerStrayTarget(makeReq("http://platform.test/devpreview/run-1/5173/", "null")); !ok || got != "/devpreview/run-1/5173/app.js" {
+		t.Fatalf("null origin stray target = (%q, %v)", got, ok)
+	}
+	if got, ok := devServerStrayTarget(makeReq("http://platform.test/devpreview/run-1/5173/", "")); !ok || got != "/devpreview/run-1/5173/app.js" {
+		t.Fatalf("empty origin stray target = (%q, %v)", got, ok)
+	}
+	if got, ok := devServerStrayTarget(makeReq("http://platform.test/devpreview/run-1/5173/", "https://evil.test")); ok || got != "" {
+		t.Fatalf("cross origin stray target = (%q, %v), want rejected", got, ok)
+	}
+	if got, ok := devServerStrayTarget(makeReq("http://evil.test/devpreview/run-1/5173/", "null")); ok || got != "" {
+		t.Fatalf("foreign referer stray target = (%q, %v), want rejected", got, ok)
 	}
 }

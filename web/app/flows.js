@@ -937,6 +937,11 @@ function setFlowDrawer(open,nodeId){
 }
 function bindFlowDesigner(){
   if(bindFlowDesigner.done)return;bindFlowDesigner.done=true;
+  $('#flowBackBtn')?.addEventListener('click',async()=>{
+    if(state.workflowDirty&&!(await afConfirm({title:'未保存更改',message:'当前流程有未保存修改，返回流程模板将放弃这些修改。继续？',danger:true})))return;
+    if(state.workflowDirty&&state.workflowSaved){state.workflow=clone(state.workflowSaved);state.workflowDirty=false;renderWorkflowMeta()}
+    switchView('sops');
+  });
   flowViewport.bind({onBlankClick:()=>{closeNodeMenu();if(!cancelFlowConnect())closeNodeDrawer()}});
   flowPalette.bind();
   $('#canvasUndo')?.addEventListener('click',()=>{if(flowHistory.undo())flowToast('已撤销')});
@@ -1248,7 +1253,7 @@ function renderAgentAssetsPanel(a){
   const d=ensureAgentDraft(a);
   const generic=catalogGeneric(state.workflow);
   const col=(title,sub,name,items,selected)=>{const vis=name==='mcpServers'?(generic?(items||[]):visibleMCPAssets(items)):(name==='rules'||name==='skills'?(items||[]).filter(item=>catalogVisible(item.projectId,item.shared)):visibleAssets(items));const picked=vis.filter(item=>name==='mcpServers'&&generic?genericMCPChecked(item.id,selected):(selected||[]).includes(item.id)).length;const empty=name==='mcpServers'?(generic?'通用模板绑定市场别名（如 github），运行时落到当前项目已安装的 MCP':'这个项目或你的个人范围还没有 MCP，先到「MCP 管理」里添加'):name==='rules'?'这个项目还没有可用规则，先到「规则管理」里添加或共享':name==='skills'?'这个项目还没有可用技能，先到「技能管理」里添加或共享':'这个项目还没有此类配置，先到「沙箱管理」里添加';return `<div class="as-asset-col"><div class="as-asset-col-head"><b>${title}</b><span>${sub}${picked?` · 已选 ${picked}`:''}</span></div><div class="as-asset-search"><span>⌕</span><input type="search" data-asset-filter="${name}" placeholder="搜索名称…"></div><div class="as-asset-list" data-asset-list="${name}">${vis.map(x=>`<label class="as-asset-item"><input type="checkbox" name="${name}" value="${escapeHTML(x.id)}" ${(name==='mcpServers'&&generic?genericMCPChecked(x.id,selected):(selected||[]).includes(x.id))?'checked':''}><div><b>${escapeHTML(x.name)}</b><small>${escapeHTML(x.description||x.id)}${x.shared&&x.projectId!==state.projectFilter?' · 共享':''}</small></div></label>`).join('')||`<div class="as-empty">${empty}</div>`}</div></div>`};
-  host.innerHTML=`<section class="as-section-block as-platform-mcp-section"><div class="as-section-head"><b>平台能力</b><small>独立开关，不占用 MCP 列表</small></div><label class="as-switch-row"><span><b>接入平台 MCP（LoopForge）</b><small>${lfT('开启后，这个角色运行时通过平台 MCP（agentflow-platform）直接调用平台侧功能：需求、任务、运行、项目等平台操作。','Lets this role work with requirements, tasks, runs, and projects through platform MCP (agentflow-platform).')}</small></span><input type="checkbox" name="platformMcp" ${d.platformMcp?'checked':''} role="switch"></label><label class="as-switch-row"><span><b>接入我的知识库</b><small>开启后，在 SOP 节点运行或对话 @角色 时自动挂载当前执行人已启用的个人知识库连接器作为默认保底（只读检索并标注引用来源），若节点同时关联了知识库则自动取并集。</small></span><input type="checkbox" name="knowledgeBase" ${d.knowledgeBase?'checked':''} role="switch"></label></section><div class="as-assets">${col('必须遵守','规则','rules',state.data.rules,d.rules)}${col('怎么干活','技能','skills',state.data.skills,d.skills)}${col('外部工具','MCP','mcpServers',generic?genericTemplateMCPOptions(d.mcpServers):state.data.mcpServers,d.mcpServers)}</div><section class="as-section-block as-hook-section"><div class="as-section-head"><b>运行时 Hook</b><small>在工具调用前后插一段脚本，比如拦危险命令。一般可以先不配。</small></div><div id="agentHookPanel"></div></section>`;
+  host.innerHTML=`<section class="as-section-block as-platform-mcp-section"><div class="as-section-head"><b>平台能力</b><small>独立开关，不占用 MCP 列表</small></div><label class="as-switch-row"><span><b>接入平台 MCP（Drydock）</b><small>${lfT('开启后，这个角色运行时通过平台 MCP（agentflow-platform）直接调用平台侧功能：需求、任务、运行、项目等平台操作。','Lets this role work with requirements, tasks, runs, and projects through platform MCP (agentflow-platform).')}</small></span><input type="checkbox" name="platformMcp" ${d.platformMcp?'checked':''} role="switch"></label><label class="as-switch-row"><span><b>接入我的知识库</b><small>开启后，在 SOP 节点运行或对话 @角色 时自动挂载当前执行人已启用的个人知识库连接器作为默认保底（只读检索并标注引用来源），若节点同时关联了知识库则自动取并集。</small></span><input type="checkbox" name="knowledgeBase" ${d.knowledgeBase?'checked':''} role="switch"></label></section><div class="as-assets">${col('必须遵守','规则','rules',state.data.rules,d.rules)}${col('怎么干活','技能','skills',state.data.skills,d.skills)}${col('外部工具','MCP','mcpServers',generic?genericTemplateMCPOptions(d.mcpServers):state.data.mcpServers,d.mcpServers)}</div><section class="as-section-block as-hook-section"><div class="as-section-head"><b>运行时 Hook</b><small>在工具调用前后插一段脚本，比如拦危险命令。一般可以先不配。</small></div><div id="agentHookPanel"></div></section>`;
   host.querySelectorAll('[data-asset-filter]').forEach(input=>input.oninput=()=>{const q=input.value.trim().toLowerCase();input.closest('.as-asset-col').querySelectorAll('.as-asset-item').forEach(row=>row.hidden=!!q&&!row.textContent.toLowerCase().includes(q))});
   const mcpHead=host.querySelector('[data-asset-list="mcpServers"]')?.closest('.as-asset-col')?.querySelector('.as-asset-col-head');
   const projectQuery=state.projectFilter?`?projectId=${encodeURIComponent(state.projectFilter)}`:'';
@@ -1770,30 +1775,15 @@ function setSOPWizardStep(step){
   const f=$('#sopCreateForm');
   syncSOPSandboxSelection();
   if(step>1&&state.sopWizardStep===1&&!f.elements.name.value.trim())return toast('先填写一个便于团队识别的流程名称');
-  state.sopWizardStep=Math.max(1,Math.min(3,step));
+  state.sopWizardStep=Math.max(1,Math.min(2,step));
   f.querySelectorAll('.wizard-pane').forEach(p=>p.classList.toggle('active',Number(p.dataset.step)===state.sopWizardStep));
   f.querySelectorAll('[data-step-target]').forEach(b=>b.classList.toggle('active',Number(b.dataset.stepTarget)<=state.sopWizardStep));
   $('#sopPrev').disabled=state.sopWizardStep===1;
-  $('#sopNext').hidden=state.sopWizardStep===3;
-  $('#sopNext').textContent=state.sopWizardStep===1?'选择流程模板':'查看创建摘要';
+  $('#sopNext').hidden=state.sopWizardStep===2;
+  $('#sopNext').textContent='选择流程模板';
   $('#sopFinish').hidden=state.sopWizardStep===1;
-  $('#sopFinish').textContent=state.sopWizardStep===2?'使用此模板创建':'创建并进入设计器';
-  $('#sopStepHint').textContent=state.sopWizardStep===1?'填写基本信息即可开始':state.sopWizardStep===2?'选择最接近的模板，后续仍可修改':'确认后进入可视化设计器';
-  if(state.sopWizardStep!==3)return;
-  const template=state.data.workflows.find(w=>w.id===state.sopTemplate);
-  const sandbox=sopSandboxOptions().find(s=>s.id===f.elements.sandboxProfileId.value);
-  const templateName=catalogGeneric(template)?window.lfTranslateExact?.(template.name)??template.name:template?.name;
-  const source=template
-    ?lfT(`基于「${template.name}」`,`Based on “${templateName}”`)
-    :lfT('空白流程','Blank LOOP');
-  const dependencyCount=template?.edges?.length||0;
-  const dependencies=lfT(`${dependencyCount} 条依赖`,`${dependencyCount} ${dependencyCount===1?'dependency':'dependencies'}`);
-  $('#sopCreateSummary').innerHTML=`
-    <div><span>流程名称</span><b data-i18n-skip>${escapeHTML(f.elements.name.value)}</b></div>
-    <div><span>负责人</span><b data-i18n-skip>${escapeHTML(f.elements.owner.value||lfT('暂未指定','Not specified'))}</b></div>
-    <div><span>创建方式</span><b data-i18n-skip>${escapeHTML(source)}</b></div>
-    <div><span>${lfT('运行沙箱','Run sandbox')}</span><b data-i18n-skip>${escapeHTML(sopSandboxLabel(sandbox)||lfT('未选择','Not selected'))}</b></div>
-    <div><span>初始结构</span><b>${sopWizardStepCount(template?.nodes?.length||0)} · ${dependencies}</b></div>`;
+  $('#sopFinish').textContent='创建并设计流程';
+  $('#sopStepHint').textContent=state.sopWizardStep===1?lfT('第 1 步，共 2 步 · 填写基本信息','Step 1 of 2 · Basic info'):lfT('第 2 步，共 2 步 · 选择模板后直接进入设计器','Step 2 of 2 · Pick a starter to enter designer');
 }
 async function createSOPFromWizard(e){
   e.preventDefault();

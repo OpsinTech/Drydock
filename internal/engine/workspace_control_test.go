@@ -12,8 +12,29 @@ import (
 	"time"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 )
+
+func TestAPIInstanceTreatsSharedRootWorkerBindAsForeign(t *testing.T) {
+	t.Parallel()
+	e, _ := newRecoveryEngine(t)
+	sharedRoot := e.sandboxes.Root()
+	e.ConfigureExecution("api-instance", "shared-host", 30*time.Second, false)
+	e.ConfigureControl(ControlConfig{Role: "api"})
+
+	if e.ownsWorkspaceHost("shared-host") {
+		t.Fatal("api role must not own workspace host even when hostname matches")
+	}
+	run := domain.Run{
+		ID:            "shared-root-worker-bind",
+		WorkspaceHost: "shared-host",
+		WorkspaceRoot: sharedRoot,
+	}
+	if !e.foreignWorkspaceBind(run) {
+		t.Fatal("api role on shared root must treat worker bind as foreign")
+	}
+}
 
 func TestWorkspaceControlWorkerForwardsThroughInternalAPI(t *testing.T) {
 	t.Parallel()
@@ -130,5 +151,98 @@ func TestWorkspaceControlFailureDoesNotRetryOrRejectUpstream(t *testing.T) {
 	}
 	if !shouldRetryFailedAttempt(node, 1, fmt.Errorf("temporary executor failure")) {
 		t.Fatal("ordinary retry behavior changed")
+	}
+}
+
+func TestWorkspaceCleanupSkipsForeignBindWithoutPreview(t *testing.T) {
+	t.Parallel()
+	store, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.Close)
+	e := New(store, runtime.NewManager(t.TempDir()))
+	run := domain.Run{
+		ID:               "foreign-cleanup-skip",
+		Status:           "succeeded",
+		WorkspaceHost:    "dead-worker",
+		WorkspaceRoot:    "/other/ws",
+		WorkflowSnapshot: domain.WorkflowDefinition{Preview: &domain.PreviewContract{Enabled: true, Kind: "static", SourcePath: "dist"}},
+		Nodes:            map[string]*domain.NodeRun{},
+	}
+	if err := store.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	e.cleanupWorkspace(run, time.Now().UTC())
+	kept, _ := store.Run(run.ID)
+	if !kept.WorkspaceCleanedAt.IsZero() {
+		t.Fatal("foreign-bound run without preview was cleaned by another node")
+	}
+}
+
+func TestRemoteWorkerOfflineBrowserDoesNotRebindCodeWorkspaceWithoutCheckpoint(t *testing.T) {
+	t.Parallel()
+	e, st := newRecoveryEngine(t)
+	e.ConfigureControl(ControlConfig{})
+	run := domain.Run{
+		ID:            "remote-browser-offline",
+		Status:        "waiting",
+		WorkspaceHost: "dead-worker",
+		WorkspaceRoot: "/other/ws",
+		Repositories:  []domain.RepositoryContext{{RepositoryID: "repo-1"}},
+		Nodes:         map[string]*domain.NodeRun{},
+	}
+	if err := st.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	rt := e.RuntimeFor(run)
+	if rt.Kind() != WorkspaceRuntimeRemoteWorker {
+		t.Fatalf("runtime kind = %s, want remote worker", rt.Kind())
+	}
+	resp, err := rt.Browser(context.Background(), run, &domain.BrowserRequest{Ensure: true})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if resp.Error != "" {
+		t.Fatalf("unexpected response error: %q", resp.Error)
+	}
+	if !strings.Contains(string(resp.Payload), "无法在本节点重新拉起浏览器") {
+		t.Fatalf("expected offline no-rebind reason, got %s", resp.Payload)
+	}
+	kept, _ := st.Run(run.ID)
+	if kept.WorkspaceHost != "dead-worker" {
+		t.Fatalf("workspace host was unexpectedly rebound to %q", kept.WorkspaceHost)
+	}
+}
+
+func TestWorkspaceControlOfflineHostDoesNotBlameToken(t *testing.T) {
+	t.Parallel()
+	e, _ := newRecoveryEngine(t)
+	e.ConfigureControl(ControlConfig{})
+	for _, tc := range []struct {
+		name string
+		run  domain.Run
+	}{
+		{
+			name: "foreign offline host",
+			run:  domain.Run{ID: "offline-run", WorkspaceHost: "dead-worker", WorkspaceRoot: "/other/ws"},
+		},
+		{
+			name: "same host mismatched root",
+			run:  domain.Run{ID: "mismatch-run", WorkspaceHost: e.workspaceHost, WorkspaceRoot: "/other/ws"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response, err := e.requestWorkspaceCheckpoint(context.Background(), tc.run, domain.RunnerWorkspaceRequest{Operation: domain.RunnerWorkspaceOperationBrowser})
+			if response.Error != "" {
+				t.Fatalf("unexpected response error: %q", response.Error)
+			}
+			if !errors.Is(err, ErrWorkspaceHostOffline) {
+				t.Fatalf("error = %v, want ErrWorkspaceHostOffline", err)
+			}
+			if errors.Is(err, ErrWorkspaceControlConfiguration) || strings.Contains(err.Error(), "AGENTFLOW_CONTROL_TOKEN") {
+				t.Fatalf("offline host blamed control token: %v", err)
+			}
+		})
 	}
 }

@@ -1,5 +1,5 @@
 import React from "react";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import AgentBrowser from "../src/AgentBrowser.jsx";
@@ -275,6 +275,32 @@ describe("AgentBrowser", () => {
     expect(socket.readyState).toBe(3);
     expect(FakeSocket.instances).toHaveLength(1);
   });
+
+  test("a hidden tab pauses the stream without losing the session", () => {
+    const { container, rerender } = render(<AgentBrowser runId="run-7" active />);
+    const socket = lastSocket();
+    act(() => {
+      socket.open();
+      socket.state(live);
+      socket.onmessage({ data: new Blob(["jpeg"]) });
+    });
+    const img = container.querySelector(".agent-browser-screen");
+    expect(img).toHaveAttribute("src", "blob:test");
+
+    // Switching away closes the socket: nothing is decoded for a hidden pane.
+    rerender(<AgentBrowser runId="run-7" active={false} />);
+    expect(socket.readyState).toBe(3);
+    expect(FakeSocket.instances).toHaveLength(1);
+    // The tab is not rebuilt, so the frame on screen and the startup overlay
+    // survive the switch instead of restarting at "正在连接".
+    expect(img).toHaveAttribute("src", "blob:test");
+    expect(screen.queryByText("正在连接 Agent 浏览器…")).not.toBeInTheDocument();
+
+    // Coming back reconnects on a fresh socket rather than replaying the old one.
+    rerender(<AgentBrowser runId="run-7" active />);
+    expect(FakeSocket.instances).toHaveLength(2);
+    expect(lastSocket().url).toContain("/api/runs/run-7/browser/stream");
+  });
 });
 
 describe("workspace links in replies", () => {
@@ -413,5 +439,95 @@ describe("side panel browser tab", () => {
     expect(lastSocket().url).toContain("/api/runs/run-9/browser/stream");
     rerender(panel({ view: "artifacts", workspaceRunId: "run-9", onViewChange }));
     expect(lastSocket().readyState).toBe(3);
+  });
+});
+
+describe("AgentBrowser workbench controls", () => {
+  test("shows screencast zoom controls", async () => {
+    render(<AgentBrowser runId="run-9" active={false} />);
+    expect(screen.getByRole("button", { name: "适应宽度" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "1:1 原尺寸" })).toBeInTheDocument();
+  });
+
+  test("shows native port shortcuts next to the address bar", async () => {
+    render(
+      <AgentBrowser
+        runId="run-9"
+        request={{ id: "req-1", url: "http://localhost:5173/app" }}
+        onRequestHandled={() => {}}
+      />,
+    );
+    const shortcut = screen.getByTestId("agent-browser-port-shortcuts");
+    expect(shortcut).toBeInTheDocument();
+    for (const port of [3000, 5173, 8080, 4173])
+      expect(within(shortcut).getByRole("button", { name: String(port) })).toBeInTheDocument();
+  });
+
+  test("switches the whole native page when a port shortcut is clicked", () => {
+    render(
+      <AgentBrowser
+        runId="run-9"
+        request={{ id: "req-1", url: "http://localhost:5173/app" }}
+        onRequestHandled={() => {}}
+      />,
+    );
+    const shortcut = screen.getByTestId("agent-browser-port-shortcuts");
+    expect(within(shortcut).getByRole("button", { name: "5173" })).toHaveClass("is-active");
+
+    fireEvent.click(within(shortcut).getByRole("button", { name: "3000" }));
+
+    // The frame is re-keyed with the new port, so the address bar, the active
+    // pill and the iframe src all have to follow in the same render. The whole
+    // frame remounts, which means the group element is replaced too.
+    const next = screen.getByTestId("agent-browser-port-shortcuts");
+    expect(within(next).getByRole("button", { name: "3000" })).toHaveClass("is-active");
+    expect(within(next).getByRole("button", { name: "3000" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(within(next).getByRole("button", { name: "5173" })).not.toHaveClass("is-active");
+    expect(screen.getByLabelText("网址")).toHaveValue("http://localhost:3000/");
+    expect(document.querySelector("iframe.agent-browser-frame")).toHaveAttribute(
+      "src",
+      "/devpreview/run-9/3000/",
+    );
+  });
+
+  test("reloads a dev server frame via about:blank when location.reload throws", () => {
+    render(
+      <AgentBrowser
+        runId="run-9"
+        request={{ id: "req-reload", url: "http://localhost:5173/app" }}
+        onRequestHandled={() => {}}
+      />,
+    );
+    const frame = document.querySelector("iframe.agent-browser-frame");
+    expect(frame).toHaveAttribute("src", "/devpreview/run-9/5173/app");
+
+    let rafCb;
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb) => {
+        rafCb = cb;
+        return 1;
+      });
+    try {
+      Object.defineProperty(frame, "contentWindow", {
+        configurable: true,
+        value: {
+          location: {
+            reload: vi.fn(() => {
+              throw new Error("cross-origin");
+            }),
+          },
+        },
+      });
+      fireEvent.click(screen.getByLabelText("刷新"));
+      expect(frame.getAttribute("src")).toBe("about:blank");
+      act(() => rafCb?.(0));
+      expect(frame.getAttribute("src")).toBe("/devpreview/run-9/5173/app");
+    } finally {
+      rafSpy.mockRestore();
+    }
   });
 });

@@ -91,3 +91,50 @@ func TestWorkspaceTerminalRequiresProjectMembership(t *testing.T) {
 		t.Fatal("shell survived release", code)
 	}
 }
+
+func TestWorkspaceTerminalRebindsOfflineWorkspace(t *testing.T) {
+	a, owner, _, _, _ := sharedWorkbenchFixture(t)
+	root := t.TempDir()
+	h := &runsHandlers{deps: a.deps}
+	h.engine = engine.New(h.repo, runtime.NewManager(root))
+	r, _ := h.repo.RunState("shared-run")
+	r.WorkspaceHost = "dead-worker"
+	r.RuntimeNodeID = "dead-worker"
+	r.WorkspaceRoot = root
+	r.PauseRequested = true
+	r.WorkflowSnapshot.SandboxProfileID = repo.TestNativeSandboxID
+	if err := h.repo.PutRun(r); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.repo.RequestRunPause(r.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, r.ID), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, r.ID, "README.md"), []byte("hello"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(domain.WorkspaceTerminalRequest{Operation: "open"})
+	c, w := workbenchContext(owner, "POST", "/", bytes.NewBuffer(body))
+	c.Params = gin.Params{{Key: "id", Value: r.ID}}
+	h.workspaceTerminal(c)
+	if w.Code != 200 {
+		t.Fatalf("terminal open after offline rebind: %d %s", w.Code, w.Body)
+	}
+	var opened runtime.TerminalResult
+	if err := json.Unmarshal(w.Body.Bytes(), &opened); err != nil {
+		t.Fatal(err)
+	}
+	if opened.ID == "" {
+		t.Fatalf("expected non-empty terminal id, got %+v", opened)
+	}
+	defer h.terminals.CloseScope(fmt.Sprintf("%s:%d", r.ID, owner.ID))
+	updated, ok := h.repo.RunState(r.ID)
+	if !ok {
+		t.Fatal("run missing after rebind")
+	}
+	if updated.EffectiveRuntimeNodeID() == "dead-worker" {
+		t.Fatalf("expected run rebound off dead-worker, got %q", updated.EffectiveRuntimeNodeID())
+	}
+}

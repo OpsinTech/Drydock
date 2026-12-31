@@ -2,6 +2,7 @@ import { test } from "vitest";
 import assert from "node:assert/strict";
 import {
   addedFileDiff,
+  buildSideBySideRows,
   changeState,
   diffTotals,
   findPatch,
@@ -10,6 +11,7 @@ import {
   pathParts,
   statusLabel,
 } from "../src/changes.js";
+import { highlightCodeLine, languageForPath } from "../src/code-block.js";
 
 const PATCH = [
   "diff --git a/web/app/approvals.js b/web/app/approvals.js",
@@ -149,4 +151,27 @@ test("addedFileDiff renders untracked content as additions", () => {
     ],
   );
   assert.equal(addedFileDiff("empty.md", "").hunks.length, 0);
+});
+
+test("buildSideBySideRows pairs contiguous changes and keeps context", () => {
+  const patch = parseUnifiedDiff(PATCH);
+  const rows = buildSideBySideRows(patch[0]);
+  assert.deepEqual(
+    rows.slice(0, 5).map((row) => [row.kind, row.left?.text || "", row.right?.text || ""]),
+    [
+      ["hunk", "", ""],
+      ["ctx", "const state = load();", "const state = load();"],
+      ["change", "render(state);", "render(state, { batch: true });"],
+      ["add", "", "track(state);"],
+      ["ctx", "return state;", "return state;"],
+    ],
+  );
+});
+
+test("code highlighting helpers infer languages and fall back to plain text", () => {
+  assert.equal(languageForPath("web/app/main.go"), "go");
+  assert.equal(languageForPath("docs/readme.unknownext"), "");
+  assert.ok(highlightCodeLine("const ready = true;", "javascript"));
+  assert.equal(highlightCodeLine("const ready = true;", "not-a-language"), null);
+  assert.equal(highlightCodeLine("x".repeat(2001), "javascript"), null);
 });

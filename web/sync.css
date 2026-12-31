@@ -147,10 +147,10 @@
 /* AI 定时任务：业务导航页与触发配置共用编辑器。 */
 #aiSchedulesView { color:var(--hui-text); }
 #aiSchedulesView .page-heading { display:flex;justify-content:space-between;align-items:center;gap:20px;margin-bottom:22px; }
-#aiSchedulesView h1 { margin:0;font:600 22px/1.3 var(--hui-sans); }
+#aiSchedulesView h1 { margin:0;font:600 20px/1.3 var(--hui-sans); }
 #aiSchedulesView .page-heading p { margin:6px 0 0;color:var(--hui-secondary);font-size:13px; }
 #aiSchedulesView .heading-actions { display:flex;gap:8px;flex-shrink:0; }
-#aiSchedulesView .ai-schedule-panel { border:1px solid var(--hui-border);border-radius:14px;background:var(--hui-surface);box-shadow:var(--hui-panel-shadow);overflow:hidden; }
+#aiSchedulesView .ai-schedule-panel { border:1px solid var(--hui-border);border-radius:10px;background:var(--hui-surface);box-shadow:var(--hui-panel-shadow);overflow:hidden; }
 #aiSchedulesView .ai-schedule-panel-head { display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px;border-bottom:1px solid var(--hui-border);font-size:13px; }
 #aiSchedulesView :is(#aiScheduleRuntimeHint, #aiScheduleTriggerHint) { padding:12px 16px;margin:0;color:var(--hui-secondary);font-size:12px;line-height:1.6; }
 #aiSchedulesView .schedule-job-list { max-height:none;overflow:visible;margin:0;gap:0; }
@@ -201,7 +201,7 @@
 #aiSchedulesView .mcp-tab-count.is-danger { color:var(--hui-error); font-weight:500; }
 #aiSchedulesView .sched-exec-panel { display:flex;flex-direction:column;gap:16px; }
 #aiSchedulesView .sched-exec-panel[hidden] { display:none; }
-#aiSchedulesView .sched-exec-card { border:1px solid var(--hui-border);border-radius:14px;background:var(--hui-surface);box-shadow:var(--hui-panel-shadow);overflow:hidden; }
+#aiSchedulesView .sched-exec-card { border:1px solid var(--hui-border);border-radius:10px;background:var(--hui-surface);box-shadow:var(--hui-panel-shadow);overflow:hidden; }
 #aiSchedulesView .sched-exec-card-title { display:flex;align-items:center;gap:4px;margin:0;padding:16px 20px 12px;font:600 15px/1.3 var(--hui-sans);color:var(--hui-text); }
 #aiSchedulesView .sched-exec-card-title .muted { font-weight:400;font-size:13px;color:var(--hui-secondary); }
 #aiSchedulesView .sched-exec-th-hint { display:inline-flex;align-items:center;gap:3px;color:inherit;cursor:help; }
@@ -226,8 +226,8 @@
 #aiSchedulesView .sched-exec-delta b { font-weight:500;font-variant-numeric:tabular-nums; }
 #aiSchedulesView .sched-exec-delta[data-good="true"] :is(b, .harness-icon) { color:var(--hui-success); }
 #aiSchedulesView .sched-exec-delta[data-good="false"] :is(b, .harness-icon) { color:var(--hui-error); }
-/* 筛选栏 */
-#aiSchedulesView .sched-exec-filters { display:flex;gap:12px;align-items:center;flex-wrap:wrap; }
+/* 筛选栏（已收进调度记录主面板内，与表格一体呈现） */
+#aiSchedulesView .sched-exec-filters { display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:0 20px 14px;border-bottom:1px solid var(--hui-border-soft); }
 #aiSchedulesView .sched-exec-search, #aiSchedulesView .sched-exec-select { position:relative;display:flex;align-items:center; }
 #aiSchedulesView :is(.sched-exec-search, .sched-exec-select) > .harness-icon { position:absolute;left:12px;color:var(--hui-muted);pointer-events:none; }
 #aiSchedulesView .sched-exec-search { flex:1 1 280px;min-width:220px;max-width:420px; }

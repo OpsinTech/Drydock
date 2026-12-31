@@ -52,3 +52,9 @@ test("on narrow screens the switch grows with the 36px touch targets", () => {
   assert.equal(px(rule(tabs, mobile), "height"), px(icon, "height"));
   assert.ok(px(rule(tab, mobile), "height") < px(icon, "height"));
 });
+
+test("workspace source previews use line-numbered highlighting styles", () => {
+  assert.match(rule(".artifact-preview .artifact-source-lines", desktop), /overflow-x:\s*auto/);
+  assert.match(rule(".artifact-preview .artifact-source-no", desktop), /user-select:\s*none/);
+  assert.match(rule(".artifact-preview .artifact-source-code", desktop), /white-space:\s*pre/);
+});

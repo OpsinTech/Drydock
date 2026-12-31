@@ -19,6 +19,7 @@ import (
 )
 
 func TestModelEffortsSurviveProbeSaveAndSelection(t *testing.T) {
+	allowLoopbackEgress(t)
 	h, owner := workbenchFixture(t)
 	stubCLIModelDiscovery(t)
 	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -137,6 +138,7 @@ func TestModelEffortsKeepLegacyCatalogsAndCLIConstraints(t *testing.T) {
 }
 
 func TestAutomaticDiscoveryUsesSameEffortsForColdValidation(t *testing.T) {
+	allowLoopbackEgress(t)
 	var requests atomic.Int32
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/models" || r.Header.Get("Authorization") != "Bearer fixture-key" {

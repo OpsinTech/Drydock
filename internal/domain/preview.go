@@ -194,31 +194,33 @@ func NormalizePreviewBackendURL(raw string) (string, error) {
 // RunPreview is the durable metadata for a delivered frontend preview. The
 // binary bundle lives in PreviewStore, never in run_artifacts.content.
 type RunPreview struct {
-	ID                string    `json:"id"`
-	RunID             string    `json:"runId"`
-	ProjectID         string    `json:"projectId,omitempty"`
-	Kind              string    `json:"kind"`
-	Status            string    `json:"status"`
-	SourcePath        string    `json:"sourcePath,omitempty"`
-	StorageKey        string    `json:"storageKey,omitempty"`
-	ContentSHA256     string    `json:"contentSha256,omitempty"`
-	CompressedSize    int64     `json:"compressedSize,omitempty"`
-	ExpandedSize      int64     `json:"expandedSize,omitempty"`
-	FileCount         int       `json:"fileCount,omitempty"`
-	EntryFile         string    `json:"entryFile,omitempty"`
-	SPAFallback       bool      `json:"spaFallback,omitempty"`
-	BackendURL        string    `json:"backendUrl,omitempty"`
-	OwnerRunnerID     string    `json:"ownerRunnerId,omitempty"`
-	ScreenshotKey     string    `json:"screenshotKey,omitempty"`
-	ErrorText         string    `json:"errorText,omitempty"`
-	UploadTokenHash   string    `json:"-"`
-	UploadMaxBytes    int64     `json:"-"`
-	UploadExpiresAt   time.Time `json:"-"`
-	ArchiveLeaseUntil time.Time `json:"-"`
-	LastAccessedAt    time.Time `json:"lastAccessedAt,omitempty"`
-	ExpiresAt         time.Time `json:"expiresAt,omitempty"`
-	CreatedAt         time.Time `json:"createdAt"`
-	UpdatedAt         time.Time `json:"updatedAt"`
+	ID                  string    `json:"id"`
+	RunID               string    `json:"runId"`
+	ProjectID           string    `json:"projectId,omitempty"`
+	Kind                string    `json:"kind"`
+	Status              string    `json:"status"`
+	SourcePath          string    `json:"sourcePath,omitempty"`
+	StorageKey          string    `json:"storageKey,omitempty"`
+	ReplacedStorageKey  string    `json:"-"`
+	ReplacedPreviewJSON string    `json:"-"`
+	ContentSHA256       string    `json:"contentSha256,omitempty"`
+	CompressedSize      int64     `json:"compressedSize,omitempty"`
+	ExpandedSize        int64     `json:"expandedSize,omitempty"`
+	FileCount           int       `json:"fileCount,omitempty"`
+	EntryFile           string    `json:"entryFile,omitempty"`
+	SPAFallback         bool      `json:"spaFallback,omitempty"`
+	BackendURL          string    `json:"backendUrl,omitempty"`
+	OwnerRunnerID       string    `json:"ownerRunnerId,omitempty"`
+	ScreenshotKey       string    `json:"screenshotKey,omitempty"`
+	ErrorText           string    `json:"errorText,omitempty"`
+	UploadTokenHash     string    `json:"-"`
+	UploadMaxBytes      int64     `json:"-"`
+	UploadExpiresAt     time.Time `json:"-"`
+	ArchiveLeaseUntil   time.Time `json:"-"`
+	LastAccessedAt      time.Time `json:"lastAccessedAt,omitempty"`
+	ExpiresAt           time.Time `json:"expiresAt,omitempty"`
+	CreatedAt           time.Time `json:"createdAt"`
+	UpdatedAt           time.Time `json:"updatedAt"`
 
 	// SiteBackends overrides the session backend by archive site directory.
 	// An empty override disables backend access for that site.

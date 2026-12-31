@@ -101,10 +101,10 @@ test("status icon colours follow the sidebar palette in both themes", () => {
   assert.match(rule(".conversation-status"), /transition:\s*color 200ms/);
   assert.match(rule(".conversation-status"), /width:\s*14px/);
   const colours = {
-    running: ["#5273dc", "#9cafff"],
+    running: ["#1677ff", "#529bff"],
     failed: ["#ce4444", "#f38989"],
     interrupted: ["#b87819", "#e7b76b"],
-    waiting_approval: ["#b7791f", "#f2c46d"],
+    waiting_approval: ["#ff7d00", "#ff9a2e"],
   };
   for (const [state, [light, dark]] of Object.entries(colours)) {
     const selector = `.conversation-status[data-conversation-status="${state}"]`;

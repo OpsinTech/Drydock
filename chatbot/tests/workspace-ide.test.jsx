@@ -55,3 +55,80 @@ describe("WorkspaceIDE", () => {
     expect(onMaximize).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("WorkspaceIDE host messages", () => {
+  test("posts visibility and opens requested workspace files", () => {
+    const postMessage = vi.fn();
+    const { container, rerender } = render(
+      <WorkspaceIDE runId="run-9" active={false} />,
+    );
+    const frame = container.querySelector("iframe");
+    frame.contentWindow.postMessage = postMessage;
+    fireEvent.load(frame);
+    expect(postMessage).toHaveBeenCalledWith(
+      { type: "agentflow-vscode-host", action: "visibility", visible: false },
+      window.location.origin,
+    );
+    rerender(<WorkspaceIDE runId="run-9" active />);
+    expect(postMessage).toHaveBeenCalledWith(
+      { type: "agentflow-vscode-host", action: "visibility", visible: true },
+      window.location.origin,
+    );
+    const handled = vi.fn();
+    rerender(
+      <WorkspaceIDE
+        runId="run-9"
+        active
+        openFileRequest={{ id: "req-1", path: "docs/plan.md", line: 4 }}
+        onOpenFileHandled={handled}
+      />,
+    );
+    expect(postMessage).toHaveBeenCalledWith(
+      {
+        type: "agentflow-vscode-host",
+        action: "openFile",
+        path: "docs/plan.md",
+        line: 4,
+        runId: "run-9",
+      },
+      window.location.origin,
+    );
+    expect(handled).toHaveBeenCalledWith("req-1");
+  });
+
+  test("defers an early open-file request until the workbench has loaded", () => {
+    const handled = vi.fn();
+    const { container } = render(
+      <WorkspaceIDE
+        runId="run-9"
+        active
+        openFileRequest={{ id: "req-early", path: "src/app.js", line: 7 }}
+        onOpenFileHandled={handled}
+      />,
+    );
+    const frame = container.querySelector("iframe");
+    const postMessage = vi.fn();
+    frame.contentWindow.postMessage = postMessage;
+    // Posting before the workbench boots would drop the message, so the request
+    // must stay parked until onLoad fires.
+    expect(postMessage).not.toHaveBeenCalledWith(
+      expect.objectContaining({ action: "openFile" }),
+      window.location.origin,
+    );
+    expect(handled).not.toHaveBeenCalled();
+
+    fireEvent.load(frame);
+    expect(postMessage).toHaveBeenCalledWith(
+      {
+        type: "agentflow-vscode-host",
+        action: "openFile",
+        path: "src/app.js",
+        line: 7,
+        runId: "run-9",
+      },
+      window.location.origin,
+    );
+    expect(handled).toHaveBeenCalledTimes(1);
+    expect(handled).toHaveBeenCalledWith("req-early");
+  });
+});

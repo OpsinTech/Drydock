@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
+import { uiText } from "./display-copy.js";
 import {
   addedFileDiff,
   diffTotals,
@@ -9,6 +10,7 @@ import {
 } from "./changes";
 
 const IDLE = {
+  runId: "",
   status: "idle",
   reason: "",
   warning: "",
@@ -21,34 +23,71 @@ const IDLE = {
 
 export const workspacePath = (runId) => `/api/runs/${encodeURIComponent(runId)}/workspace`;
 
+const scopePath = (runId, scope) =>
+  `${workspacePath(runId)}/diff${scope === "branch" ? "?scope=branch" : ""}`;
+
 // Read the conversation workspace git state: the changed file list plus the
 // combined patch. Refreshes on demand and, while the panel is open, on a timer
 // so edits streaming in from a running generation show up.
 export function useWorkspaceChanges(runId, { active = false, interval = 6000 } = {}) {
   const [state, setState] = useState(IDLE);
+  const [scopeState, setScopeState] = useState(() => ({
+    runId,
+    scope: "working",
+  }));
   const [nonce, setNonce] = useState(0);
   const runIdRef = useRef(runId);
   runIdRef.current = runId;
+  // A new run starts from the working-tree scope; a branch selection belongs
+  // to the run it was made on.
+  const scope = scopeState.runId === runId ? scopeState.scope : "working";
+  const setScope = useCallback((next) => {
+    setScopeState((previous) => {
+      const current =
+        previous.runId === runIdRef.current ? previous.scope : "working";
+      return {
+        runId: runIdRef.current,
+        scope: typeof next === "function" ? next(current) : next,
+      };
+    });
+  }, []);
+  // The diff readers are callbacks created once; a scope switch must still be
+  // visible to them or an untracked file would be read against the wrong base.
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
+  const keyRef = useRef("");
   const refresh = useCallback(() => setNonce((value) => value + 1), []);
 
   useEffect(() => {
     if (!runId) {
+      keyRef.current = "";
       setState(IDLE);
       return undefined;
     }
     let current = true;
+    const key = `${runId}\u0000${scope}`;
+    const keyChanged = keyRef.current !== key;
+    keyRef.current = key;
     setState((previous) =>
-      previous.status === "ready" ? previous : { ...IDLE, status: "loading" },
+      !keyChanged && previous.runId === runId && previous.status === "ready"
+        ? previous
+        : { ...IDLE, runId, status: "loading" },
     );
+    let patchError = "";
     Promise.all([
       api(workspacePath(runId)),
-      api(`${workspacePath(runId)}/diff`).catch(() => null),
+      api(scopePath(runId, scope)).catch((error) => {
+        patchError =
+          error?.message || uiText("读取改动差异失败", "Failed to load workspace diff");
+        return null;
+      }),
     ])
       .then(([info, patch]) => {
         if (!current) return;
         if (info?.available === false) {
           setState({
             ...IDLE,
+            runId,
             status: "unavailable",
             reason: info.reason || "工作区不可用",
             // A reclaimed workspace is the usual state once the work is
@@ -57,14 +96,26 @@ export function useWorkspaceChanges(runId, { active = false, interval = 6000 } =
           });
           return;
         }
+        const statusChanges =
+          scope === "branch"
+            ? (info?.changes || []).filter((item) =>
+                Boolean(
+                  item?.untracked ||
+                    item?.index === "?" ||
+                    item?.worktree === "?" ||
+                    item?.status === "??",
+                ),
+              )
+            : info?.changes || [];
         const files = mergeChanges(
-          info?.changes || [],
+          statusChanges,
           parseUnifiedDiff(patch?.diff || ""),
         );
         setState({
+          runId,
           status: "ready",
           reason: "",
-          warning: info?.warning || patch?.warning || "",
+          warning: patchError || info?.warning || patch?.warning || "",
           gitUnavailable: Boolean(info?.gitUnavailable || patch?.gitUnavailable),
           truncated: Boolean(patch?.truncated),
           files,
@@ -76,12 +127,12 @@ export function useWorkspaceChanges(runId, { active = false, interval = 6000 } =
       })
       .catch((error) => {
         if (current)
-          setState({ ...IDLE, status: "error", reason: error.message });
+          setState({ ...IDLE, runId, status: "error", reason: error.message });
       });
     return () => {
       current = false;
     };
-  }, [runId, nonce]);
+  }, [runId, nonce, scope]);
 
   useEffect(() => {
     if (!active || !runId) return undefined;
@@ -99,9 +150,10 @@ export function useWorkspaceChanges(runId, { active = false, interval = 6000 } =
     const id = runIdRef.current;
     if (!id || !file) return null;
     if (file.patch) return file.patch;
-    const payload = await api(
-      `${workspacePath(id)}/diff?path=${encodeURIComponent(file.path)}`,
-    );
+    const query = `path=${encodeURIComponent(file.path)}${
+      scopeRef.current === "branch" ? "&scope=branch" : ""
+    }`;
+    const payload = await api(`${workspacePath(id)}/diff?${query}`);
     const found = findPatch(parseUnifiedDiff(payload?.diff || ""), file.path);
     if (found) return found;
     if (typeof payload?.modified === "string" && payload.modified)
@@ -109,5 +161,5 @@ export function useWorkspaceChanges(runId, { active = false, interval = 6000 } =
     return null;
   }, []);
 
-  return { ...state, refresh, loadFile };
+  return { ...state, scope, setScope, refresh, loadFile };
 }

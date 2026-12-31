@@ -127,7 +127,7 @@ func injectDevServerIntercept(html, prefix string, port int) string {
 	if out, ok := insertAfterHeadOpen(html, tag); ok {
 		return out
 	}
-	if i := strings.Index(strings.ToLower(html), "<html"); i >= 0 {
+	if i := indexASCIICaseInsensitive(html, "<html"); i >= 0 {
 		if end := strings.Index(html[i:], ">"); end >= 0 {
 			at := i + end + 1
 			return html[:at] + tag + html[at:]

@@ -1,21 +1,25 @@
 /* 顶栏 · Harness UI 站点头部（MIT，见 harness-ui-LICENSE.txt）。
  * Loaded after every other stylesheet; all rules are scoped to .topbar so the
  * platform / v3 / v4 / collaboration layers are overridden only here.
- * Narrow-screen visibility (search hidden ≤1000px, theme button hidden >1000px)
- * stays with collaboration.css / product-v4.css, so no display is forced here.
+ * Narrow-screen visibility stays with collaboration.css / product-v4.css /
+ * frame.css, so no display is forced here.
  */
 .topbar {
-  --topbar-accent: #7b61ff;
+  --topbar-accent: #1677ff;
   --topbar-hover: color-mix(in srgb, var(--text) 5%, transparent);
   --topbar-ease: cubic-bezier(.16, 1, .3, 1);
 }
-html[data-theme="dark"] .topbar { --topbar-accent: #a08aff; }
+html[data-theme="dark"] .topbar { --topbar-accent: #529bff; }
 
-/* Container: 94% panel + blur, hairline divider, no shadow. */
+/* Container: full-bleed brand bar on the first grid row of .app-shell. */
 .topbar,
 html[data-theme] .topbar {
-  height: 56px;
-  min-height: 56px;
+  grid-column: 1 / -1;
+  grid-row: 1;
+  z-index: 110;
+  height: 48px;
+  min-height: 48px;
+  padding: 0 18px;
   background: color-mix(in srgb, var(--panel) 94%, transparent);
   -webkit-backdrop-filter: blur(22px);
   backdrop-filter: blur(22px);
@@ -27,20 +31,40 @@ html[data-theme] .topbar {
   html[data-theme] .topbar { background: var(--panel); }
 }
 
-/* Search entry. */
-.topbar .command-trigger {
-  height: 34px !important;
-  border: 1px solid var(--line) !important;
-  border-radius: 9px !important;
-  background: var(--bg-soft) !important;
-  color: var(--muted-2) !important;
-  box-shadow: none !important;
+/* Brand identity: logo + product name + platform subtitle. */
+.topbar .topbar-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  flex: none;
+  padding: 4px 6px 4px 2px;
+  border-radius: 8px;
+  color: var(--text);
+  text-decoration: none;
+  transition: background-color .16s ease;
 }
-.topbar .command-trigger:hover {
-  border-color: var(--line-strong) !important;
-  background: color-mix(in srgb, var(--text) 4%, var(--bg-soft)) !important;
-  color: var(--muted) !important;
+.topbar .topbar-brand:hover { background: var(--topbar-hover); }
+.topbar .topbar-brand:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--topbar-accent) 70%, transparent);
+  outline-offset: 2px;
 }
+.topbar .topbar-brand-logo { display: block; flex: none; width: 28px; height: 28px; }
+.topbar .topbar-brand-name {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -.015em;
+  line-height: 1;
+  color: var(--text);
+}
+.topbar .topbar-brand-sep { flex: none; width: 1px; height: 14px; background: var(--line-strong); }
+.topbar .topbar-brand-sub {
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.topbar .topbar-project { margin-left: 8px; }
 
 /* Theme button: 32px borderless ghost icon button, no switch animation. */
 .topbar .theme-toggle {
@@ -64,8 +88,8 @@ html[data-theme] .topbar {
 .topbar .theme-toggle b { display: none; }
 
 /* Hover feedback is background/border only (harness-motion.css adds a shadow elsewhere). */
-.topbar :is(.button, .icon-button, .theme-toggle, .command-trigger, .ai-launch):hover { box-shadow: none !important; }
-.topbar :is(.command-trigger, .theme-toggle, .hui-select-trigger):focus-visible {
+.topbar :is(.button, .icon-button, .theme-toggle, .ai-launch):hover { box-shadow: none !important; }
+.topbar :is(.theme-toggle, .hui-select-trigger):focus-visible {
   outline: 2px solid color-mix(in srgb, var(--topbar-accent) 70%, transparent);
   outline-offset: 2px;
 }
@@ -79,11 +103,11 @@ html[data-theme] .topbar {
   gap: 8px;
   min-width: 160px;
   max-width: 220px;
-  height: 34px;
+  height: 32px;
   padding: 0 10px 0 12px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: var(--bg-soft);
+  border: 1px solid color-mix(in srgb, var(--topbar-accent) 28%, var(--line));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--topbar-accent) 6%, var(--panel));
   color: var(--text);
   font-family: inherit;
   font-size: 12px;
@@ -96,8 +120,8 @@ html[data-theme] .topbar {
   transition: background-color .16s ease, border-color .16s ease, box-shadow .16s ease;
 }
 .topbar .hui-select-trigger:hover {
-  border-color: var(--line-strong);
-  background: color-mix(in srgb, var(--text) 4%, var(--bg-soft));
+  border-color: color-mix(in srgb, var(--topbar-accent) 46%, var(--line));
+  background: color-mix(in srgb, var(--topbar-accent) 10%, var(--panel));
 }
 .topbar .hui-select-trigger[aria-expanded="true"] {
   border-color: var(--topbar-accent);
@@ -105,13 +129,13 @@ html[data-theme] .topbar {
 }
 /* hui-select marks selectedIndex > 0 as a filter; a project choice is not one. */
 .topbar .hui-select-trigger.is-filtered:not([aria-expanded="true"]) {
-  border-color: var(--line);
-  background: var(--bg-soft);
+  border-color: color-mix(in srgb, var(--topbar-accent) 28%, var(--line));
+  background: color-mix(in srgb, var(--topbar-accent) 6%, var(--panel));
   color: var(--text);
 }
 .topbar .hui-select-trigger.is-filtered:not([aria-expanded="true"]):hover {
-  border-color: var(--line-strong);
-  background: color-mix(in srgb, var(--text) 4%, var(--bg-soft));
+  border-color: color-mix(in srgb, var(--topbar-accent) 46%, var(--line));
+  background: color-mix(in srgb, var(--topbar-accent) 10%, var(--panel));
 }
 .topbar .hui-select-value { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topbar .hui-select-chevron { flex: none; margin-left: auto; color: var(--muted-2); transition: transform .2s var(--topbar-ease); }
@@ -125,11 +149,13 @@ html[data-theme] .topbar {
   .topbar .hui-select-trigger { min-width: 0; max-width: 150px; }
 }
 @media (max-width: 760px) {
+  .topbar .topbar-brand-sep,
+  .topbar .topbar-brand-sub { display: none; }
   .topbar .hui-select-trigger { max-width: 130px; padding: 0 8px 0 10px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .topbar :is(.hui-select-trigger, .hui-select-chevron, .theme-toggle, .command-trigger) {
+  .topbar :is(.hui-select-trigger, .hui-select-chevron, .theme-toggle, .topbar-brand) {
     transition: none !important;
     animation: none !important;
   }

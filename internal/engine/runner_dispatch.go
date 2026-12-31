@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -263,6 +265,8 @@ func (e *Engine) dispatchRunnerTask(ctx context.Context, runnerID string, run do
 			}
 			invocation.ClaudeCodeAPIKey = sb.credentialSnapshot().ClaudeCode.APIKey
 			invocation.ClaudeCodeBaseURL = sb.credentialSnapshot().ClaudeCode.BaseURL
+			invocation.ClaudeCodeMaxOutputTokens = options.ClaudeMaxOutputTokens
+			invocation.ClaudeCodeDisableBetas = runtime.ClaudeCompatDisableBetasEnabled()
 		case "codebuddy":
 			credential := sb.credentialSnapshot().CodeBuddy
 			if strings.TrimSpace(credential.APIKey) == "" {
@@ -691,18 +695,27 @@ func (e *Engine) queueRunnerPreviewArchive(run domain.Run, spec domain.RunnerPre
 	if runnerID == "" {
 		return fmt.Errorf("preview archive requires the original runner")
 	}
-	taskID := "rt-preview-archive-" + safeRunnerPath(run.ID)
-	if existing, ok := e.repo.RunnerTask(taskID); ok {
-		switch existing.Status {
-		case domain.RunnerTaskQueued, domain.RunnerTaskLeased, domain.RunnerTaskRunning:
-			return nil
+	if active, err := e.repo.ActiveRunnerTasksForRun(run.ID); err == nil {
+		for _, task := range active {
+			if task.Action != domain.RunnerTaskActionArchivePreview || task.PreviewArchive == nil {
+				continue
+			}
+			if task.PreviewArchive.PreviewID == spec.PreviewID &&
+				task.PreviewArchive.UploadToken == spec.UploadToken &&
+				task.PreviewArchive.SourcePath == spec.SourcePath &&
+				task.PreviewArchive.IndexFile == spec.IndexFile {
+				return nil
+			}
 		}
-		// A finished archive is replaced when the build node succeeds again.
-		// The new task carries a fresh upload token for the new bundle.
 	}
 	if _, ok := e.repo.Runner(runnerID); !ok {
 		return fmt.Errorf("preview archive runner %s is unavailable", runnerID)
 	}
+	e.CancelPreviewArchive(run.ID)
+	sum := sha256.Sum256([]byte(run.ID))
+	var nonce [6]byte
+	_, _ = rand.Read(nonce[:])
+	taskID := fmt.Sprintf("rt-prev-%x-%x", sum[:6], nonce[:])
 	if sharesWorkspace(run) && run.ExecutionContext.RunnerWorkspaceLayout == domain.RunnerWorkspaceLayoutShared {
 		spec.WorkspaceRunID = safeRunnerPath(workspaceRunID(run))
 	}

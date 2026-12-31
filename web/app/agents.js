@@ -565,16 +565,14 @@ function validateAgentCreateIdentity(){
   return true;
 }
 function setAgentCreateStep(step){
-  let n=Math.max(1,Math.min(3,Number(step)||1));
-  if(n===3&&!validateAgentCreateIdentity())n=2;
+  const n=Math.max(1,Math.min(2,Number(step)||1));
   state.agentCreateStep=n;
-  showAgentPane(n===1?'create-template':n===2?'identity':'create-review');
+  showAgentPane(n===1?'create-template':'identity');
   $$('[data-wizard-steps="agent-create"] [data-create-step]').forEach(b=>{
     const k=Number(b.dataset.createStep);
     b.classList.toggle('on',k===n);b.classList.toggle('done',k<n);b.disabled=k>n+1;
     const num=b.querySelector('.agent-tab-num');if(num)num.textContent=k<n?'✓':String(k);
   });
-  if(n===3)renderAgentCreateReview();
   syncAgentModalChrome();
   syncTabIndicator($('#agentForm [data-wizard-steps="agent-create"]'));
 }
@@ -598,14 +596,14 @@ function syncAgentModalChrome(){
   if(save){save.hidden=create||foreign;save.textContent='保存'}
   const cloneBtn=$('#agentClone');
   if(cloneBtn)cloneBtn.hidden=catalogGeneric(state.workflow)||!foreign;
-  if(next){next.hidden=!create;next.textContent=step===3?'创建':'下一步'}
+  if(next){next.hidden=!create;next.textContent=step===2?'创建角色':'下一步'}
   if(prev){prev.hidden=!create||step===1;prev.disabled=false}
-  const hint=$('#agentStepHint');if(hint)hint.textContent=create?lfT(`第 ${step} 步，共 3 步`,`Step ${step} of 3`):'';
+  const hint=$('#agentStepHint');if(hint)hint.textContent=create?lfT(`第 ${step} 步，共 2 步`,`Step ${step} of 2`):'';
   renderAgentSummary();
 }
 function agentWizardNext(){
   if(state.agentModalMode!=='create')return;
-  if(state.agentCreateStep<3)return setAgentCreateStep(state.agentCreateStep+1);
+  if(state.agentCreateStep<2)return setAgentCreateStep(state.agentCreateStep+1);
   if(!validateAgentCreateIdentity())return setAgentCreateStep(2);
   persistAgent($('#agentForm'));
 }

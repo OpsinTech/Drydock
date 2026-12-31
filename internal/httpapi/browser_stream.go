@@ -51,13 +51,18 @@ type browserStream struct {
 	ws      *websocket.Conn
 	writeMu sync.Mutex
 
-	runID string
+	runID   string
+	userID  int64
+	login   string
+	mainBot bool
+	control bool
 
-	mu    sync.Mutex
-	run   domain.Run
-	runAt time.Time
-	seq   int64
-	meta  []byte
+	mu        sync.Mutex
+	run       domain.Run
+	runAt     time.Time
+	seq       int64
+	meta      []byte
+	publishMu sync.Mutex
 }
 
 // stream serves GET /api/runs/:id/browser/stream. Binary messages are JPEG
@@ -74,6 +79,10 @@ func (h *browserHandlers) stream(c *gin.Context) {
 		c.JSON(401, gin.H{"error": "请先登录"})
 		return
 	}
+	if !h.canView(c.Request, run, user.ID) {
+		c.JSON(403, gin.H{"error": "无权查看该任务的浏览器"})
+		return
+	}
 	control := h.canControl(c.Request, run, user.ID)
 	ws, err := browserStreamUpgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
@@ -82,16 +91,20 @@ func (h *browserHandlers) stream(c *gin.Context) {
 	defer ws.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	s := &browserStream{h: h, ws: ws, runID: run.ID, run: run, runAt: time.Now()}
+	s := &browserStream{
+		h: h, ws: ws, runID: run.ID, userID: user.ID, login: user.LoginName,
+		mainBot: mainBotWorkspaceRun(c.Request.Context()) == run.ID,
+		control: control, run: run, runAt: time.Now(),
+	}
 	commands := make(chan domain.BrowserRequest, 64)
-	go s.read(cancel, commands)
-	go s.execute(ctx, cancel, commands, control)
+	go s.read(ctx, cancel, commands)
+	go s.execute(ctx, cancel, commands)
 	go s.ping(ctx, cancel)
-	go s.watchAccount(ctx, cancel, user.LoginName)
+	go s.watchAccount(ctx, cancel)
 	s.frames(ctx, cancel)
 }
 
-func (s *browserStream) read(cancel context.CancelFunc, commands chan<- domain.BrowserRequest) {
+func (s *browserStream) read(ctx context.Context, cancel context.CancelFunc, commands chan<- domain.BrowserRequest) {
 	defer cancel()
 	defer close(commands)
 	s.ws.SetReadLimit(256 << 10)
@@ -109,13 +122,17 @@ func (s *browserStream) read(cancel context.CancelFunc, commands chan<- domain.B
 		if kind != websocket.TextMessage || json.Unmarshal(raw, &req) != nil || browserReadOperations[req.Operation] {
 			continue
 		}
-		commands <- req
+		select {
+		case commands <- req:
+		case <-ctx.Done():
+			return
+		}
 	}
 }
 
 // execute runs panel commands in order, merging queued input batches so a
 // slow round trip does not replay stale pointer moves one by one.
-func (s *browserStream) execute(ctx context.Context, cancel context.CancelFunc, commands <-chan domain.BrowserRequest, control bool) {
+func (s *browserStream) execute(ctx context.Context, cancel context.CancelFunc, commands <-chan domain.BrowserRequest) {
 	var pending *domain.BrowserRequest
 	for {
 		var req domain.BrowserRequest
@@ -146,7 +163,7 @@ func (s *browserStream) execute(ctx context.Context, cancel context.CancelFunc, 
 				}
 			}
 		}
-		if !control {
+		if !s.refreshControl(s.currentRun(false)) {
 			if s.send(browserStreamMessage{Type: "error", Error: "无权操作该任务的浏览器"}) != nil {
 				cancel()
 			}
@@ -296,8 +313,9 @@ func (s *browserStream) ping(ctx context.Context, cancel context.CancelFunc) {
 	}
 }
 
-// watchAccount closes the stream once its viewer's account is 停用.
-func (s *browserStream) watchAccount(ctx context.Context, cancel context.CancelFunc, login string) {
+// watchAccount closes the stream once its viewer's account is 停用, the run is
+// gone, or project/workspace control has been revoked.
+func (s *browserStream) watchAccount(ctx context.Context, cancel context.CancelFunc) {
 	ticker := time.NewTicker(browserStreamAccountCheck)
 	defer ticker.Stop()
 	for {
@@ -305,8 +323,24 @@ func (s *browserStream) watchAccount(ctx context.Context, cancel context.CancelF
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if s.h.loginDisabled(login) {
+			if s.login != "" && s.h.loginDisabled(s.login) {
 				_ = s.send(browserStreamMessage{Type: "error", Error: accountDisabledMessage})
+				cancel()
+				return
+			}
+			run, ok := s.h.repo.RunState(s.runID)
+			if !ok {
+				_ = s.send(browserStreamMessage{Type: "error", Error: "运行不存在"})
+				cancel()
+				return
+			}
+			s.mu.Lock()
+			s.run = run
+			s.runAt = time.Now()
+			s.mu.Unlock()
+			s.refreshControl(run)
+			if !s.canView(run) {
+				_ = s.send(browserStreamMessage{Type: "error", Error: "无权查看该任务的浏览器"})
 				cancel()
 				return
 			}
@@ -314,11 +348,56 @@ func (s *browserStream) watchAccount(ctx context.Context, cancel context.CancelF
 	}
 }
 
+// refreshControl recomputes whether the stream's viewer may still control the
+// browser. Project membership and roles are re-read on every check.
+func (s *browserStream) refreshControl(run domain.Run) bool {
+	if s.h == nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.control
+	}
+	if s.login != "" && s.h.loginDisabled(s.login) {
+		return false
+	}
+	if s.mainBot {
+		s.mu.Lock()
+		s.control = true
+		s.mu.Unlock()
+		return true
+	}
+	control := s.h.isPlatformAdminLogin(s.login) || s.h.workspaceControlAllowed(run, s.userID)
+	s.mu.Lock()
+	s.control = control
+	s.mu.Unlock()
+	return control
+}
+
+// canView reports whether the stream's viewer may keep watching the browser
+// read-only. Viewers on the project retain read access even though control
+// is denied.
+func (s *browserStream) canView(run domain.Run) bool {
+	if s.h == nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.control
+	}
+	if s.login != "" && s.h.loginDisabled(s.login) {
+		return false
+	}
+	if s.mainBot || s.h.isPlatformAdminLogin(s.login) {
+		return true
+	}
+	return s.h.workspaceViewAllowed(run, s.userID)
+}
+
 // currentRun re-reads the run now and then: its browser may move to another
 // executor while the panel stays open.
 func (s *browserStream) currentRun(force bool) domain.Run {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.h == nil || s.h.repo == nil {
+		return s.run
+	}
 	if force || time.Since(s.runAt) > browserStreamRunRefresh {
 		if run, ok := s.h.repo.RunState(s.runID); ok {
 			s.run = run
@@ -329,6 +408,10 @@ func (s *browserStream) currentRun(force bool) domain.Run {
 }
 
 // publish sends the state when it changed and a frame newer than the last one.
+// Concurrent frame pulls and command replies can arrive out of order; a lower
+// sequence number is ignored unless the browser reports it is unavailable,
+// which marks a restart. State and frame writes are serialized as a pair so a
+// concurrent publish cannot interleave its metadata between them.
 func (s *browserStream) publish(payload json.RawMessage) (bool, error) {
 	var state domain.BrowserState
 	if json.Unmarshal(payload, &state) != nil {
@@ -337,10 +420,19 @@ func (s *browserStream) publish(payload json.RawMessage) (bool, error) {
 	frame, seq := state.Frame, state.Seq
 	state.Frame, state.Seq = "", 0
 	meta, _ := json.Marshal(browserStreamMessage{Type: "state", State: &state})
+
+	s.publishMu.Lock()
+	defer s.publishMu.Unlock()
 	s.mu.Lock()
-	if seq < s.seq {
-		// The browser view was reopened and its sequence restarted.
-		s.seq = 0
+	if seq <= s.seq {
+		if !state.Available {
+			// A restarted browser reports unavailable before its sequence
+			// restarts from the beginning. Out-of-order replies from a live
+			// browser must not rewind the sequence.
+			s.seq = 0
+		}
+		// Never replay a frame at or behind the latest one already shown.
+		frame = ""
 	}
 	fresh := frame != "" && seq > s.seq
 	if fresh {

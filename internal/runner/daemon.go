@@ -1129,8 +1129,9 @@ func (d *Daemon) executeInvocation(ctx context.Context, task domain.RunnerTask) 
 			Language:       inv.Language,
 			GateResultPath: inv.GateResultPath, Repositories: invocationRepositoryContexts(inv),
 			BrowserMCP: browserMCP, RunnerLogin: inv.CredentialSource == domain.RuntimeAuthLocal,
-			DisableBrowser:     inv.DisableBrowser,
-			CodexContextWindow: inv.CodexContextWindow,
+			DisableBrowser:        inv.DisableBrowser,
+			CodexContextWindow:    inv.CodexContextWindow,
+			ClaudeMaxOutputTokens: inv.ClaudeCodeMaxOutputTokens,
 		},
 		Driver: driver,
 	})
@@ -1177,6 +1178,18 @@ func (d *Daemon) executeInvocation(ctx context.Context, task domain.RunnerTask) 
 		}
 		for key, value := range agentEnv {
 			credentialEnv[key] = value
+		}
+		if prepared.Command.Provider == runtime.AgentCLIZCode {
+			zcodeEnv := runtime.CommandEnvironment(prepared.Command)
+			for key, value := range credentialEnv {
+				zcodeEnv[key] = value
+			}
+			zcodeCmd := runtime.WithCommandEnvironment(prepared.Command, zcodeEnv)
+			defer func() {
+				if err := runtime.CleanupZCodeCredentialFiles(sandbox, workspace, zcodeCmd); err != nil {
+					log.Printf("task %s: clean ZCode credential files: %v", task.ID, err)
+				}
+			}()
 		}
 	} else if sandbox != nil && inv.CredentialSource == domain.RuntimeAuthPersonal && prepared.Command.PrivateHome {
 		credentialEnv, err = bindSandboxPrivateHome(workspace, task.Sandbox.Profile.Driver, task.Provider, credentialEnv)
@@ -1404,7 +1417,7 @@ func bindInvocationCredentials(inv *domain.RunnerInvocation, bindings []runtime.
 			if !personal {
 				continue
 			}
-			if !runtime.BindClaudeCodeCredential(env, inv.ClaudeCodeAPIKey, inv.ClaudeCodeBaseURL) {
+			if !runtime.BindClaudeCodeCredentialWithCompat(env, inv.ClaudeCodeAPIKey, inv.ClaudeCodeBaseURL, inv.ClaudeCodeDisableBetas) {
 				return nil, nil, errors.New("Claude Code 个人 API Key 未配置")
 			}
 		case runtime.BindGit, runtime.BindMCP, runtime.BindAgentCLI:

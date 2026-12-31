@@ -89,11 +89,36 @@ func TestGatewayNavigationHeadersAndCSP(t *testing.T) {
 		}
 	}
 	rr := httptest.NewRecorder()
-	s.writePreviewHeaders(rr, "app.abc.js", "https://api.example/a")
+	s.writePreviewHeaders(rr, httptest.NewRequest(http.MethodGet, "https://public.example/preview/"+token+"/", nil), "app.abc.js", "https://api.example/a")
 	if !strings.Contains(rr.Header().Get("Content-Security-Policy"), "https://api.example") || !strings.Contains(rr.Header().Get("Cache-Control"), "immutable") {
 		t.Fatalf("headers = %#v", rr.Header())
 	}
 	if got := backendOrigin("file:///tmp/x"); got != "" {
 		t.Fatalf("backend origin = %q", got)
+	}
+}
+
+func TestPreviewCSPOnlyGrantsSameOriginOnIsolatedHost(t *testing.T) {
+	s := &Service{cfg: Config{PublicHost: "preview.example", PlatformHost: "platform.example", FrameAncestors: "'self'"}}
+	isolated := httptest.NewRequest(http.MethodGet, "https://preview.example/preview/"+strings.Repeat("a", tokenHexLen)+"/", nil)
+	cspIsolated := s.previewCSP(isolated, "")
+	if !strings.Contains(cspIsolated, " allow-same-origin") || !strings.Contains(cspIsolated, "frame-src 'none'") || !strings.Contains(cspIsolated, "object-src 'none'") {
+		t.Fatalf("isolated CSP = %q", cspIsolated)
+	}
+	sameOrigin := httptest.NewRequest(http.MethodGet, "https://platform.example/preview/"+strings.Repeat("a", tokenHexLen)+"/", nil)
+	cspSameOrigin := s.previewCSP(sameOrigin, "")
+	if strings.Contains(cspSameOrigin, "allow-same-origin") || strings.Contains(cspSameOrigin, "connect-src 'self'") || strings.Contains(cspSameOrigin, "form-action 'self'") {
+		t.Fatalf("same-origin CSP = %q", cspSameOrigin)
+	}
+	// Missing PlatformHost must fail closed even when the request host matches PublicHost.
+	unconfigured := &Service{cfg: Config{PublicHost: "preview.example"}}
+	if got := unconfigured.previewCSP(isolated, ""); strings.Contains(got, "allow-same-origin") || strings.Contains(got, "connect-src 'self'") || strings.Contains(got, "form-action 'self'") {
+		t.Fatalf("unconfigured CSP must not grant allow-same-origin: %q", got)
+	}
+	// No Referer/Sec-Fetch-Site headers still must not grant same-origin without distinct hosts.
+	newTab := httptest.NewRequest(http.MethodGet, "https://preview.example/preview/"+strings.Repeat("a", tokenHexLen)+"/", nil)
+	newTab.Header.Set("Sec-Fetch-Site", "none")
+	if got := (&Service{cfg: Config{PublicHost: "preview.example"}}).previewCSP(newTab, ""); strings.Contains(got, "allow-same-origin") {
+		t.Fatalf("new-tab CSP must not grant allow-same-origin: %q", got)
 	}
 }

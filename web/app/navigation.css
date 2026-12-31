@@ -1,61 +1,39 @@
 /* The settings navigation uses the same floating card as the workbench. */
 .platform-sidebar {
-  --text: #18181b;
-  --muted: #3f3f46;
-  --muted-2: #52525b;
-  --hover: #f4f4f5;
-  --blue: #18181b;
-  --blue-soft: #e8e8ea;
-  --line: #e5e5e8;
-  height: calc(100vh - 28px) !important;
-  height: calc(100dvh - 28px) !important;
-  margin: 14px 0;
-  padding: 0 14px;
-  border: 1px solid #e5e5e899;
-  border-radius: 16px;
-  background: var(--shell-canvas) !important;
-  box-shadow: 0 2px 8px #00000006;
+  --text: #1d2129;
+  --muted: #4e5969;
+  --muted-2: #86909c;
+  --hover: #f2f5fa;
+  --blue: #1677ff;
+  --blue-soft: #ebf3ff;
+  --line: #e5eaf2;
+  grid-row: 2;
+  height: 100% !important;
+  margin: 0;
+  padding: 0 12px;
+  border: 0;
+  border-right: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--hui-surface, #ffffff) !important;
+  box-shadow: none;
 }
 
 html[data-theme="dark"] .platform-sidebar {
-  --text: #ededf0;
-  --muted: #d4d4d8;
-  --muted-2: #c4c4cc;
-  --hover: #25252b;
-  --blue: #ededf0;
-  --blue-soft: #26262c;
-  --line: #26262b;
-  border-color: #36363e;
-}
-
-body.management-mode .app-shell::before {
-  content: "";
-  display: none;
-  position: absolute;
-  z-index: 1;
-  top: 14px;
-  bottom: 14px;
-  left: var(--shell-inset-x);
-  width: min(
-    calc(var(--rail-w) + var(--sidebar-w)),
-    calc(100% - var(--shell-inset-x))
-  );
-  border-radius: 16px;
-  background: var(--rail-surface);
-  pointer-events: none;
-}
-
-@media (min-width: 1001px) {
-  body.management-mode .app-shell::before {
-    display: block;
-  }
+  --text: #edf1f7;
+  --muted: #b8c2d1;
+  --muted-2: #8b96a8;
+  --hover: #1f2735;
+  --blue: #529bff;
+  --blue-soft: #17253d;
+  --line: #252e3d;
+  border-color: #252e3d;
 }
 
 .platform-sidebar > .settings-navigation-header {
   display: none;
   align-items: center;
   flex-shrink: 0;
-  height: 64px;
+  height: 52px;
   margin: -1px -15px 0;
   padding: 0 16px 0 18px;
 }
@@ -67,8 +45,8 @@ body.management-mode .platform-sidebar > .settings-navigation-header {
 .settings-navigation-title {
   flex: 1;
   margin: 0;
-  color: var(--text);
-  font-size: 18px;
+  color: var(--hui-accent, #1677ff);
+  font-size: 15px;
   font-weight: 600;
   line-height: 1.2;
 }
@@ -77,11 +55,11 @@ body.management-mode .platform-sidebar > .settings-navigation-header {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 44px;
-  height: 44px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   border: 0;
-  border-radius: 10px;
+  border-radius: 8px;
   background: transparent;
   color: var(--muted-2);
   cursor: pointer;
@@ -181,8 +159,7 @@ body.management-mode .platform-sidebar > .settings-navigation-header {
 }
 
 /* Changing workspace mode swaps the card's contents, never its layout track. */
-body.settings-mode-switch .app-shell,
-body.settings-mode-switch .app-shell::before {
+body.settings-mode-switch .app-shell {
   transition: none !important;
 }
 
@@ -191,15 +168,32 @@ body.settings-mode-switch .app-shell::before {
 }
 
 .management-navigation > p {
-  margin: 18px 8px 8px;
-  color: var(--muted-2);
-  font-size: 11px;
-  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 16px 6px 6px;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+.management-navigation > p::before {
+  content: "";
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--hui-accent, #1677ff);
+}
+.management-navigation > p::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
 }
 
 .platform-sidebar .nav {
-  min-height: 38px;
-  border-radius: 10px;
+  min-height: 36px;
+  border-radius: 6px;
   color: var(--muted);
   font-weight: 400;
 }
@@ -210,8 +204,8 @@ body.settings-mode-switch .app-shell::before {
 }
 
 html[data-theme] .platform-sidebar .nav.active {
-  background: var(--blue-soft);
-  color: var(--text);
+  background: var(--hui-accent, #1677ff);
+  color: var(--hui-on-accent, #ffffff);
   font-weight: 600;
   box-shadow: none;
 }
@@ -250,9 +244,10 @@ body.management-mode.ai-assistant-open .app-shell {
 body.management-mode .platform-sidebar {
   display: flex !important;
   grid-column: 2;
+  grid-row: 2;
   min-width: 0;
   width: var(--sidebar-w) !important;
-  clip-path: inset(0 0 0 0 round 16px);
+  clip-path: inset(0 0 0 0);
   opacity: 1;
   transition: clip-path var(--settings-sidebar-duration) var(--settings-sidebar-ease);
 }
@@ -261,13 +256,8 @@ body.management-mode .shell-main {
   grid-column: 3;
 }
 
-body.management-mode .app-shell::before {
-  width: min(calc(var(--rail-w) + var(--settings-sidebar-space)), calc(100% - var(--shell-inset-x)));
-  transition: width var(--settings-sidebar-duration) var(--settings-sidebar-ease);
-}
-
 body.management-mode:is(.settings-sidebar-hidden, .settings-sidebar-entering) .platform-sidebar {
-  clip-path: inset(0 100% 0 0 round 16px);
+  clip-path: inset(0 100% 0 0);
   pointer-events: none;
 }
 
@@ -277,7 +267,6 @@ body.management-mode:is(.settings-sidebar-hidden, .settings-sidebar-entering) .p
   }
 
   body.management-mode .app-shell,
-  body.management-mode .app-shell::before,
   body.management-mode .platform-sidebar {
     animation: none !important;
     transition: none !important;
@@ -285,10 +274,6 @@ body.management-mode:is(.settings-sidebar-hidden, .settings-sidebar-entering) .p
 }
 
 @media (max-width: 1000px) {
-  body.management-mode .app-shell::before {
-    display: block;
-  }
-
   body.management-mode .app-shell {
     grid-template-columns: var(--rail-w) minmax(0, 1fr) !important;
   }
@@ -304,7 +289,7 @@ body.management-mode:is(.settings-sidebar-hidden, .settings-sidebar-entering) .p
   body.management-mode .platform-sidebar {
     position: fixed !important;
     /* Keep the 56px topbar available while the settings drawer is open. */
-    inset: 56px auto 14px calc(var(--rail-w) + var(--shell-inset-x)) !important;
+    inset: 48px auto 14px calc(var(--rail-w) + var(--shell-inset-x)) !important;
     width: min(
       var(--sidebar-w),
       calc(100vw - var(--rail-w) - var(--shell-inset-x))

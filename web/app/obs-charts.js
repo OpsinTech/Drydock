@@ -4,8 +4,8 @@ const OBS_ECHARTS_VERSION='6.1.0';
 const OBS_ECHARTS_SRC='/vendor/echarts/echarts.min.js?v='+OBS_ECHARTS_VERSION;
 const OBS_ECHARTS_TIMEOUT_MS=8000;
 const OBS_THEME_PRESETS={
-  dark:{c1:'#5b8cff',c2:'#3d5fae',c3:'#2a3d66',c4:'#4b5568',text:'#e8edf6',muted:'#94a3bd',muted2:'#5b6b85',line:'rgba(148,163,184,.13)',lineStrong:'rgba(148,163,184,.25)',panel:'#131a29',panel2:'#19223a',panel3:'#222d48',red:'#f87171',green:'#34d399',amber:'#fbbf24'},
-  light:{c1:'#4f7cf0',c2:'#8fb0f7',c3:'#c8d7fb',c4:'#c4cad6',text:'#0f172a',muted:'#475569',muted2:'#94a3b8',line:'rgba(30,41,59,.10)',lineStrong:'rgba(30,41,59,.18)',panel:'#ffffff',panel2:'#f3f5fa',panel3:'#e8ecf4',red:'#c63c4b',green:'#059669',amber:'#b45309'},
+  dark:{c1:'#529bff',c2:'#73b0ff',c3:'#1d3a63',c4:'#5f6b7e',text:'#edf1f7',muted:'#8b96a8',muted2:'#5f6b7e',line:'rgba(139,150,168,.16)',lineStrong:'rgba(139,150,168,.28)',panel:'#161b24',panel2:'#1d2432',panel3:'#252e3d',red:'#f76560',green:'#23c343',amber:'#ff9a2e'},
+  light:{c1:'#1677ff',c2:'#4096ff',c3:'#91caff',c4:'#a9b2c0',text:'#1d2129',muted:'#4e5969',muted2:'#86909c',line:'rgba(29,33,41,.10)',lineStrong:'rgba(29,33,41,.18)',panel:'#ffffff',panel2:'#f4f6fa',panel3:'#e8eef6',red:'#f53f3f',green:'#00b42a',amber:'#ff7d00'},
 };
 const OBS_THEME_VARS={c1:'--c1',c2:'--c2',c3:'--c3',c4:'--c4',text:'--text',muted:'--muted',muted2:'--muted-2',line:'--line',lineStrong:'--line-strong',panel:'--panel',panel2:'--panel-2',panel3:'--panel-3',red:'--red',green:'--green',amber:'--amber'};
 const OBS_WEEKDAYS=['周一','周二','周三','周四','周五','周六','周日'];

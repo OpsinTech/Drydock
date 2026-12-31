@@ -1,77 +1,116 @@
 import React, { useId } from "react";
 import "./home-logo.css";
 
-// Four circle segments stay aligned while four folded segments unfold the hook.
-const logoPath =
-  "M53 72 C53 59 63 52.5 73 52.5 C83 52.5 93 59 93 72 C93 85 83 91.5 73 91.5 C63 91.5 53 85 53 72 C53 66.667 53 61.333 53 56 C53 50.667 53 45.333 53 40 C53 27 44.5 20.5 36 20.5 C27.5 20.5 19 27 19 40";
-const ringPath =
-  "M24 56 C24 38.327 38.327 24 56 24 C73.673 24 88 38.327 88 56 C88 73.673 73.673 88 56 88 C38.327 88 24 73.673 24 56 C24 56 24 56 24 56 C24 56 24 56 24 56 C24 56 24 56 24 56 C24 56 24 56 24 56";
+// Badge geometry mirrors web/favicon.svg so the animated hero and the favicon
+// are the same Drydock mark at different sizes.
+const dMainPath = "M12.4 25.4V11.4h4.2a7 7 0 0 1 0 14H12.4";
+const sparkPath = "M26.2 7.2l.9 1.9 1.9.7-1.9.7-.9 1.9-.9-1.9-1.9-.7 1.9-.7.9-1.9Z";
+const sheenPath = "M2 11a9 9 0 0 1 9-9h14a9 9 0 0 1 9 9v3c-6.5 4.2-15.5 6.2-32 4.5V11Z";
 
 export default function HomeLogo() {
   const identity = useId().replaceAll(":", "");
-  const gradient = `home-logo-gradient-${identity}`;
-  const glow = `home-logo-glow-${identity}`;
+  const baseGrad = `home-logo-base-${identity}`;
+  const sheenGrad = `home-logo-sheen-grad-${identity}`;
+  const arcGrad = `home-logo-arc-${identity}`;
+  const glowFilter = `home-logo-glow-${identity}`;
+  const clipId = `home-logo-clip-${identity}`;
   return (
     <div className="home-logo" aria-hidden="true">
       <svg
         className="home-logo-glyph"
-        viewBox="12 12 88 88"
+        viewBox="0 0 36 36"
         width="64"
         height="64"
         fill="none"
         focusable="false"
       >
         <defs>
-          <linearGradient
-            id={gradient}
-            x1="19"
-            y1="20"
-            x2="93"
-            y2="93"
-            gradientUnits="userSpaceOnUse"
-          >
+          <linearGradient id={baseGrad} x1="4" y1="3" x2="32" y2="33" gradientUnits="userSpaceOnUse">
             <stop stopColor="var(--home-logo-cyan)" />
             <stop offset="0.48" stopColor="var(--home-logo-blue)" />
-            <stop offset="1" stopColor="var(--home-logo-violet)" />
+            <stop offset="1" stopColor="#0958d9" />
           </linearGradient>
-          <filter id={glow} x="-60%" y="-60%" width="220%" height="220%" colorInterpolationFilters="sRGB">
-            <feGaussianBlur stdDeviation="2.2" />
+          <linearGradient id={sheenGrad} x1="6" y1="3" x2="26" y2="24" gradientUnits="userSpaceOnUse">
+            <stop stopColor="#ffffff" stopOpacity="0.34" />
+            <stop offset="1" stopColor="#ffffff" stopOpacity="0" />
+          </linearGradient>
+          <linearGradient id={arcGrad} x1="10" y1="12" x2="25" y2="26" gradientUnits="userSpaceOnUse">
+            <stop stopColor="#ffffff" />
+            <stop offset="1" stopColor="var(--home-logo-highlight)" />
+          </linearGradient>
+          <filter
+            id={glowFilter}
+            x="-40%"
+            y="-40%"
+            width="180%"
+            height="180%"
+            colorInterpolationFilters="sRGB"
+          >
+            <feGaussianBlur stdDeviation="1.15" />
           </filter>
+          <clipPath id={clipId}>
+            <rect x="2" y="2" width="32" height="32" rx="9" />
+          </clipPath>
         </defs>
-        <g stroke={`url(#${gradient})`} fill="none">
-          <circle className="home-logo-ring home-logo-ring-first" cx="73" cy="72" r="24" />
-          <circle className="home-logo-ring home-logo-ring-second" cx="73" cy="72" r="24" />
-          <path className="home-logo-aura" d={logoPath} pathLength="1" strokeWidth="11" strokeLinecap="round" filter={`url(#${glow})`} />
+
+        <circle className="home-logo-ring home-logo-ring-first" cx="18" cy="18" r="16" stroke="var(--home-logo-blue)" />
+        <circle className="home-logo-ring home-logo-ring-second" cx="18" cy="18" r="16" stroke="var(--home-logo-blue)" />
+
+        <g className="home-logo-badge">
+          <rect x="2" y="2" width="32" height="32" rx="9" fill={`url(#${baseGrad})`} />
           <path
-            className="home-logo-stroke"
-            d={logoPath}
-            pathLength="1"
-            strokeWidth="7.6"
-            strokeLinecap="round"
-            strokeLinejoin="round"
+            className="home-logo-sheen"
+            d={sheenPath}
+            fill={`url(#${sheenGrad})`}
+            clipPath={`url(#${clipId})`}
           />
+          <rect x="2.5" y="2.5" width="31" height="31" rx="8.5" stroke="#ffffff" strokeOpacity="0.24" />
         </g>
+
         <path
-          className="home-logo-tracer home-logo-tracer-glow"
-          d={ringPath}
+          className="home-logo-shadow"
+          d={dMainPath}
+          pathLength="1"
+          stroke="#0b3d91"
+          strokeOpacity="0.28"
+          strokeWidth="3"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          transform="translate(0 1.4)"
+        />
+        <path
+          className="home-logo-aura"
+          d={dMainPath}
           pathLength="1"
           stroke="var(--home-logo-highlight)"
-          strokeWidth="7"
+          strokeWidth="4.6"
           strokeLinecap="round"
-          filter={`url(#${glow})`}
+          strokeLinejoin="round"
+          filter={`url(#${glowFilter})`}
+        />
+        <path
+          className="home-logo-stroke"
+          d={dMainPath}
+          pathLength="1"
+          stroke={`url(#${arcGrad})`}
+          strokeWidth="2.9"
+          strokeLinecap="round"
+          strokeLinejoin="round"
         />
         <path
           className="home-logo-tracer"
-          d={ringPath}
+          d={dMainPath}
           pathLength="1"
-          stroke="var(--home-logo-highlight)"
-          strokeWidth="3.2"
+          stroke="#ffffff"
+          strokeWidth="2.4"
           strokeLinecap="round"
         />
-        <g className="home-logo-head" style={{ offsetPath: `path("${ringPath}")` }}>
-          <circle r="7.5" fill="var(--home-logo-cyan)" opacity=".75" filter={`url(#${glow})`} />
-          <circle r="3.8" fill="var(--home-logo-head-core)" stroke="var(--home-logo-violet)" strokeWidth="2.1" />
+        <g className="home-logo-head" style={{ offsetPath: `path("${dMainPath}")` }}>
+          <circle r="3.1" fill="var(--home-logo-highlight)" opacity=".85" filter={`url(#${glowFilter})`} />
+          <circle r="1.5" fill="var(--home-logo-head-core)" />
         </g>
+
+        <path className="home-logo-spark" d={sparkPath} fill="#ffffff" />
       </svg>
     </div>
   );

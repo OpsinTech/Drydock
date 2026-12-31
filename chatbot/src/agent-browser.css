@@ -149,6 +149,7 @@
   display: block;
   width: 100%;
   height: auto;
+  max-width: none;
   user-select: none;
   -webkit-user-drag: none;
 }
@@ -293,7 +294,7 @@
   position: absolute;
   z-index: 2;
   box-sizing: border-box;
-  border: 1.5px solid #3b82f6;
+  border: 1.5px solid var(--hui-accent, #1677ff);
   border-radius: 3px;
   background: rgb(59 130 246 / 0.12);
   pointer-events: none;
@@ -465,4 +466,34 @@
 .agent-browser-annotate:disabled {
   opacity: 0.4;
   cursor: default;
+}
+
+/* Dev-server shortcuts and screencast zoom controls. */
+.agent-browser-port-shortcuts {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+}
+.agent-browser-port-shortcuts button {
+  border-radius: 5px;
+  padding: 2px 5px;
+  color: var(--muted);
+  font-size: 10px;
+}
+.agent-browser-port-shortcuts button:hover,
+.agent-browser-port-shortcuts button.is-active {
+  background: var(--hover);
+  color: var(--text);
+}
+.agent-browser-btn.is-active {
+  background: var(--selected);
+  color: var(--text);
+}
+.agent-browser-stage.is-actual-size {
+  overflow: auto;
+}
+.agent-browser-stage.is-actual-size .agent-browser-screen {
+  width: auto;
+  max-width: none;
+  transform-origin: top left;
 }

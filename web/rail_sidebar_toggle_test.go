@@ -20,10 +20,34 @@ func TestIconRailHasNoExpandToggle(t *testing.T) {
 	if bottom < 0 || settings < bottom {
 		t.Fatal("settings entry must stay in the icon rail")
 	}
-	for _, moved := range []string{"流程模板", "运行记录", "定时任务"} {
-		if strings.Contains(html, `<span class="rail-label">`+moved+`</span>`) {
-			t.Fatalf("%s moved into the settings sidebar and must not stay on the rail", moved)
+	railIdx := strings.Index(html, `id="platformRail"`)
+	sidebarIdx := strings.Index(html, `class="platform-sidebar"`)
+	if railIdx < 0 || sidebarIdx < 0 || railIdx > sidebarIdx {
+		t.Fatal("index.html must place #platformRail before .platform-sidebar")
+	}
+	railHTML := html[railIdx:sidebarIdx]
+	sidebarHTML := html[sidebarIdx:]
+	for _, view := range []string{"runs", "aiSchedules", "sops"} {
+		needle := `data-view="` + view + `"`
+		if !strings.Contains(railHTML, needle) || strings.Contains(sidebarHTML, needle) {
+			t.Fatalf("%s must live on the primary left rail and not be duplicated in the settings sidebar", view)
 		}
+	}
+
+	for _, want := range []string{`class="rail-group-divider"`, `class="rail-indicator"`, `id="runsNavBadge"`, `id="schedulesNavBadge"`, `id="railCommandTrigger"`, `data-shortcut="G R"`} {
+		if !strings.Contains(railHTML, want) {
+			t.Fatalf("#platformRail must contain %s", want)
+		}
+	}
+	if !strings.Contains(sidebarHTML, `<p>个人</p>`) {
+		t.Fatal("settings sidebar must group 个人配置 and AI 助手 under <p>个人</p>")
+	}
+
+	if !strings.Contains(html, `id="flowBackBtn"`) {
+		t.Fatal("flow designer must contain a back button")
+	}
+	if !strings.Contains(html, `data-ai-schedule-tab="executions">调度记录`) {
+		t.Fatal("scheduled job history tab must be named 调度记录")
 	}
 
 	app, err := os.ReadFile("app.js")
@@ -43,7 +67,7 @@ func TestIconRailHasNoExpandToggle(t *testing.T) {
 	if strings.Contains(sheet, "platform-rail-expanded") || strings.Contains(sheet, "--rail-w: 240px") {
 		t.Fatal("icon rail must stay at the icon width")
 	}
-	if !strings.Contains(sheet, "--rail-w: 56px") || !strings.Contains(sheet, ".platform-rail .rail-label") {
-		t.Fatal("icon rail labels stay hidden at the default icon width")
+	if !strings.Contains(sheet, "--rail-w: 68px") || !strings.Contains(sheet, ".platform-rail .rail-btn .rail-label") || !strings.Contains(sheet, ".platform-rail .rail-user .rail-label") {
+		t.Fatal("icon rail must stay at its compact width with short button labels and hidden avatar text")
 	}
 }

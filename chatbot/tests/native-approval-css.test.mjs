@@ -41,23 +41,23 @@ test("the card file does not redeclare the shared tokens", () => {
 test("the waiting state is coloured in both themes, in the header and the sidebar", () => {
   assert.match(
     styles,
-    /\.conversation-status\[data-conversation-status="waiting_approval"\]\s*\{\s*color:\s*#b7791f;/,
+    /\.conversation-status\[data-conversation-status="waiting_approval"\]\s*\{\s*color:\s*#ff7d00;/,
   );
   assert.match(
     styles,
-    /\[data-theme="dark"\]\s*\.conversation-status\[data-conversation-status="waiting_approval"\]\s*\{\s*color:\s*#f2c46d;/,
+    /\[data-theme="dark"\]\s*\.conversation-status\[data-conversation-status="waiting_approval"\]\s*\{\s*color:\s*#ff9a2e;/,
   );
   assert.match(
     navigation,
-    /\.chat-shell \.session-status\[data-session-status="waiting_approval"\]\s*\{\s*color:\s*#b7791f;/,
+    /\.chat-shell \.session-status\[data-session-status="waiting_approval"\]\s*\{\s*color:\s*#ff7d00;/,
   );
   assert.match(
     navigation,
-    /\[data-theme="dark"\] \.chat-shell \.session-status\[data-session-status="waiting_approval"\]\s*\{\s*color:\s*#f2c46d;/,
+    /\[data-theme="dark"\] \.chat-shell \.session-status\[data-session-status="waiting_approval"\]\s*\{\s*color:\s*#ff9a2e;/,
   );
   // The two literals are the amber token's values, not a new colour.
-  assert.match(tokens, /--hui-warn:\s*#b7791f;/);
-  assert.match(tokens, /--hui-warn:\s*#f2c46d;/);
+  assert.match(tokens, /--hui-warn:\s*#ff7d00;/);
+  assert.match(tokens, /--hui-warn:\s*#ff9a2e;/);
 });
 
 test("waiting for a person never animates", () => {

@@ -1,5 +1,5 @@
 import React from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import ChangesPanel from "../src/ChangesPanel.jsx";
 import { diffTotals, mergeChanges, parseUnifiedDiff } from "../src/changes.js";
@@ -56,8 +56,9 @@ test("opens a file diff and returns to the list", () => {
   fireEvent.click(screen.getByText("approvals.js"));
   expect(screen.getByText("返回改动列表")).toBeInTheDocument();
   expect(screen.getByText("@@ -10,4 +10,5 @@ render()")).toBeInTheDocument();
-  expect(screen.getByText("render(state, { batch: true });")).toBeInTheDocument();
-  expect(screen.getByText("render(state);")).toBeInTheDocument();
+  const body = document.querySelector(".diff-body");
+  expect(body).toHaveTextContent("render(state, { batch: true });");
+  expect(body).toHaveTextContent("render(state);");
   fireEvent.click(screen.getByText("返回改动列表"));
   expect(screen.getByText("new.js")).toBeInTheDocument();
 });
@@ -99,7 +100,9 @@ test("prepares a workflow draft from the selected workspace text preview", async
   expect(prepare).toHaveBeenCalledWith({ workspacePath: "docs/launch.md" });
   fireEvent.click(screen.getByText("返回改动列表"));
   fireEvent.click(screen.getByText("deleted.md"));
-  expect(await screen.findByText("# 发布计划")).toBeInTheDocument();
+  await waitFor(() =>
+    expect(document.querySelector(".diff-body")).toHaveTextContent("# 发布计划"),
+  );
   expect(screen.queryByRole("button", { name: "存为流程草稿" })).toBeNull();
 });
 
@@ -200,4 +203,59 @@ test("a reclaimed workspace still points at the work branch on the code host", (
     "href",
     "https://github.com/example/agent-flow/compare/main...feature/fix-1",
   );
+});
+
+test("filters files and exposes scope, diff modes and file actions", () => {
+  const changes = readyChanges({
+    scope: "working",
+    setScope: vi.fn(),
+    repositories: [
+      {
+        name: "agent-flow",
+        cloneUrl: "git@github.com:example/agent-flow.git",
+        baseBranch: "main",
+        workBranch: "feature/review",
+      },
+    ],
+  });
+  const onOpenInIDE = vi.fn();
+  const onCiteFile = vi.fn();
+  render(
+    <ChangesPanel
+      changes={changes}
+      onOpenInIDE={onOpenInIDE}
+      onCiteFile={onCiteFile}
+    />,
+  );
+  const filter = screen.getByLabelText("筛选文件");
+  fireEvent.change(filter, { target: { value: "approvals" } });
+  expect(screen.queryByText("new.js")).toBeNull();
+  fireEvent.keyDown(filter, { key: "Escape" });
+  expect(filter).toHaveValue("");
+  expect(screen.getByText("new.js")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "整个分支" }));
+  expect(changes.setScope).toHaveBeenCalledWith("branch");
+  fireEvent.click(screen.getByText("approvals.js"));
+  fireEvent.click(screen.getByRole("button", { name: "Side-by-Side" }));
+  expect(document.querySelector(".diff-body")).toHaveTextContent(
+    "render(state, { batch: true });",
+  );
+  expect(screen.getByText("1/2")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "在 IDE 打开" }));
+  expect(onOpenInIDE).toHaveBeenCalledWith({ path: "web/app/approvals.js", line: 11 });
+  fireEvent.click(screen.getByRole("button", { name: "引用到对话框" }));
+  expect(onCiteFile).toHaveBeenCalledWith({ path: "web/app/approvals.js", line: 11 });
+});
+
+test("caches a null patch result so failed file loads do not loop", async () => {
+  const files = mergeChanges(
+    [{ path: "web/app/plain.js", index: " ", worktree: "M" }],
+    [],
+  );
+  const loadFile = vi.fn(async () => null);
+  render(<ChangesPanel changes={readyChanges({ files, loadFile })} />);
+  fireEvent.click(screen.getByText("plain.js"));
+  await waitFor(() => expect(loadFile).toHaveBeenCalledTimes(1));
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(loadFile).toHaveBeenCalledTimes(1);
 });

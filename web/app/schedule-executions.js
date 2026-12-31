@@ -1,4 +1,4 @@
-// AI 定时任务「执行记录」看板：最近 7 天概览、组合筛选、可展开的分页表格。
+// AI 定时任务「调度记录」看板：最近 7 天概览、组合筛选、可展开的分页表格。
 // 每次执行一条记录，失败可直接复制 Trace ID 去日志里检索。
 // 筛选、计数、分页和概览都在服务端完成（/api/schedule-job-executions/dashboard），
 // 这里只持有当前一页，结果不受一次能拉多少条的限制。
@@ -214,7 +214,7 @@ function scheduleExecPageList(page,pages){
 function scheduleExecPagerHTML(total){
   const pages=Math.max(1,Math.ceil(total/scheduleExecPageSize));
   const nav=(page,label,icon,disabled)=>`<button type="button" class="sched-exec-page" data-exec-page="${page}" aria-label="${label}" ${disabled?'disabled':''}>${scheduleExecIcon(icon)}</button>`;
-  return `<label class="sched-exec-page-size">${lfT('每页','Per page')}<select id="scheduleExecPageSize" class="select" aria-label="${lfT('每页条数','Rows per page')}">${SCHEDULE_EXEC_PAGE_SIZES.map(n=>`<option value="${n}" ${n===scheduleExecPageSize?'selected':''}>${lfT(`${n} 条`,String(n))}</option>`).join('')}</select></label><nav class="sched-exec-pages" aria-label="${lfT('执行记录分页','Run history pages')}">${nav(scheduleExecPage-1,lfT('上一页','Previous page'),'chevron-left',scheduleExecPage<=1)}${scheduleExecPageList(scheduleExecPage,pages).map(n=>n==='…'?'<span class="sched-exec-page-gap" aria-hidden="true">…</span>':`<button type="button" class="sched-exec-page${n===scheduleExecPage?' is-current':''}" data-exec-page="${n}" ${n===scheduleExecPage?'aria-current="page"':''} aria-label="${lfT(`第 ${n} 页`,`Page ${n}`)}">${n}</button>`).join('')}<span class="sched-exec-page-total">${lfT(`共 ${pages} 页`,`Page ${scheduleExecPage} of ${pages}`)}</span>${nav(scheduleExecPage+1,lfT('下一页','Next page'),'chevron-right',scheduleExecPage>=pages)}</nav>`;
+  return `<label class="sched-exec-page-size">${lfT('每页','Per page')}<select id="scheduleExecPageSize" class="select" aria-label="${lfT('每页条数','Rows per page')}">${SCHEDULE_EXEC_PAGE_SIZES.map(n=>`<option value="${n}" ${n===scheduleExecPageSize?'selected':''}>${lfT(`${n} 条`,String(n))}</option>`).join('')}</select></label><nav class="sched-exec-pages" aria-label="${lfT('调度记录分页','Run history pages')}">${nav(scheduleExecPage-1,lfT('上一页','Previous page'),'chevron-left',scheduleExecPage<=1)}${scheduleExecPageList(scheduleExecPage,pages).map(n=>n==='…'?'<span class="sched-exec-page-gap" aria-hidden="true">…</span>':`<button type="button" class="sched-exec-page${n===scheduleExecPage?' is-current':''}" data-exec-page="${n}" ${n===scheduleExecPage?'aria-current="page"':''} aria-label="${lfT(`第 ${n} 页`,`Page ${n}`)}">${n}</button>`).join('')}<span class="sched-exec-page-total">${lfT(`共 ${pages} 页`,`Page ${scheduleExecPage} of ${pages}`)}</span>${nav(scheduleExecPage+1,lfT('下一页','Next page'),'chevron-right',scheduleExecPage>=pages)}</nav>`;
 }
 function scheduleExecJobOptions(){
   const jobs=new Map();
@@ -232,7 +232,7 @@ function renderScheduleExecutionCount(){
   count.textContent=records?String(records):'';
   count.hidden=!records;
   count.classList.toggle('is-danger',failed>0);
-  count.title=!records?'':lfT(`共 ${records} 条执行记录${failed?`，最近 7 天失败 ${failed} 次`:''}`,`${records} ${records===1?'run':'runs'} in total${failed?`, ${failed} failed in the last 7 days`:''}`);
+  count.title=!records?'':lfT(`共 ${records} 条调度记录${failed?`，最近 7 天失败 ${failed} 次`:''}`,`${records} ${records===1?'run':'runs'} in total${failed?`, ${failed} failed in the last 7 days`:''}`);
 }
 function scheduleExecFiltersActive(){return !!(scheduleExecStatusFilter||scheduleExecJobFilter||scheduleExecRangeFilter||scheduleExecQuery.trim())}
 function renderScheduleExecutions(){
@@ -261,11 +261,11 @@ function renderScheduleExecutions(){
   const rows=scheduleExecutions,total=scheduleExecTotal;
   list.setAttribute('aria-busy',String(scheduleExecLoading));
   let empty='';
-  if(!state.projectFilter)empty=lfT('请先在顶栏选择项目，再查看执行记录。','Select a project in the top bar first, then view the run history.');
-  else if(scheduleExecError)empty=`${lfT('读取执行记录失败：','Failed to load the run history: ')}<span data-i18n-data>${escapeHTML(scheduleExecError)}</span> <button type="button" class="button ghost small" data-retry-exec>${lfT('重试','Retry')}</button>`;
-  else if(scheduleExecLoading&&!rows.length)empty=lfT('正在读取执行记录…','Loading the run history…');
-  else if(!scheduleExecRecords&&!rows.length)empty=lfT('还没有执行记录。任务每次运行后，这里会记录结果、耗时和 Trace ID。','No runs yet. Each time a task runs, its result, duration and trace ID are recorded here.');
-  else if(!rows.length)empty=`${lfT('没有符合筛选条件的执行记录。','No runs match the filters.')}<button type="button" class="button ghost small" data-reset-exec>${lfT('清除筛选','Clear filters')}</button>`;
+  if(!state.projectFilter)empty=lfT('请先在顶栏选择项目，再查看调度记录。','Select a project in the top bar first, then view the run history.');
+  else if(scheduleExecError)empty=`${lfT('读取调度记录失败：','Failed to load the run history: ')}<span data-i18n-data>${escapeHTML(scheduleExecError)}</span> <button type="button" class="button ghost small" data-retry-exec>${lfT('重试','Retry')}</button>`;
+  else if(scheduleExecLoading&&!rows.length)empty=lfT('正在读取调度记录…','Loading the run history…');
+  else if(!scheduleExecRecords&&!rows.length)empty=lfT('还没有调度记录。任务每次运行后，这里会记录结果、耗时和 Trace ID。','No runs yet. Each time a task runs, its result, duration and trace ID are recorded here.');
+  else if(!rows.length)empty=`${lfT('没有符合筛选条件的调度记录。','No runs match the filters.')}<button type="button" class="button ghost small" data-reset-exec>${lfT('清除筛选','Clear filters')}</button>`;
   list.innerHTML=empty?`<div class="sync-empty">${empty}</div>`:scheduleExecTableHTML(rows);
   $('#scheduleExecTotal').textContent=!empty&&total?lfT(`（共 ${total} 条）`,`(${total} total)`):'';
   const pager=$('#scheduleExecPager');
@@ -374,7 +374,7 @@ function scheduleJobTraceCopyHTML(job){
 }
 function scheduleJobTraceActionsHTML(job){
   const copy=scheduleJobTraceCopyHTML(job);
-  return `${copy}<button type="button" class="button ghost small" data-schedule-history="${escapeHTML(job.id)}">执行记录</button>`;
+  return `${copy}<button type="button" class="button ghost small" data-schedule-history="${escapeHTML(job.id)}">调度记录</button>`;
 }
 function bindScheduleJobTraceActions(list){
   bindScheduleTraceButtons(list);

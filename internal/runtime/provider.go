@@ -17,6 +17,8 @@ type SandboxRequirements struct {
 	BunFS            bool
 	// RunnerLoginRelay allows Docker Codex account login to reach the host refresh listener.
 	RunnerLoginRelay bool `json:",omitempty"`
+	// DependencyCacheScope lets runs in the same project share package caches.
+	DependencyCacheScope string `json:",omitempty"`
 	// Kept outside the replaceable checkout and set by the workspace owner.
 	dependencyCacheRoot string
 }
@@ -183,6 +185,9 @@ func MergeSandboxRequirements(values ...SandboxRequirements) SandboxRequirements
 	for _, value := range values {
 		merged.BunFS = merged.BunFS || value.BunFS
 		merged.RunnerLoginRelay = merged.RunnerLoginRelay || value.RunnerLoginRelay
+		if merged.DependencyCacheScope == "" {
+			merged.DependencyCacheScope = strings.TrimSpace(value.DependencyCacheScope)
+		}
 		states := append([]CLIStateRequirement(nil), value.CLIStates...)
 		for _, state := range states {
 			if state.Directory == "" || seen[state.Directory] {

@@ -49,7 +49,7 @@ func (h *runsHandlers) workspacePreparation(c *gin.Context) {
 		return
 	}
 	if c.Request.Method == "GET" {
-		if _, ok := h.projectRunUser(c, run.ExecutionContext.ProjectID); !ok {
+		if _, ok := h.runReadUser(c, run); !ok {
 			return
 		}
 		state, err := h.engine.WorkspacePreparationStatus(c.Request.Context(), run.ID)

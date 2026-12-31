@@ -4,6 +4,7 @@ import (
 	"agentflow/internal/domain"
 	"agentflow/internal/gitwork"
 	"agentflow/internal/repo"
+	"agentflow/internal/runtime"
 	"context"
 	"errors"
 	"fmt"
@@ -34,10 +35,21 @@ func WorkspaceRunID(run domain.Run) string {
 // execution machine; ok is false when the engine has none and must inspect
 // RunWorkspace itself.
 func (e *Engine) RunWorkspaceFacts(runID string) (domain.RunnerWorkspaceFacts, bool) {
+	if e.repo != nil && strings.TrimSpace(runID) != "" {
+		latest, found, err := e.repo.LatestRunnerWorkspaceFacts(runID)
+		if err != nil {
+			log.Printf("read runner workspace facts %s: %v", runID, err)
+		} else if found {
+			return latest, true
+		}
+	}
 	e.runEnvMu.Lock()
-	defer e.runEnvMu.Unlock()
 	facts, ok := e.workspaceFacts[runID]
-	return facts, ok
+	e.runEnvMu.Unlock()
+	if ok {
+		return facts, true
+	}
+	return domain.RunnerWorkspaceFacts{}, false
 }
 
 func (e *Engine) recordWorkspaceFacts(runID string, outputs *domain.RunnerTaskOutputs) {
@@ -73,6 +85,39 @@ func (e *Engine) CancelPreviewArchive(runID string) {
 			e.notifyRunnerControl(updated.LeaseOwner, updated.ID, updated.DesiredState)
 		}
 	}
+}
+
+// ErrStaticPreviewWorkspaceUnavailable reports that static prototype detection
+// could not inspect the run's workspace (e.g. offline runner or reclaimed
+// workspace), as opposed to inspecting it and finding no prototype.
+var ErrStaticPreviewWorkspaceUnavailable = errors.New("static preview workspace unavailable")
+
+// DetectAndArchiveStaticPreview publishes a hand-written static HTML prototype
+// for a run with no preview contract. It reports whether the run now has a
+// preview row worth showing, so an explicitly requested detect can answer.
+func (e *Engine) DetectAndArchiveStaticPreview(runID string) (bool, error) {
+	run, ok := e.repo.RunState(runID)
+	if !ok {
+		return false, nil
+	}
+	if e.preview == nil || !e.preview.Enabled() || run.WorkflowSnapshot.Preview.Static() {
+		return false, nil
+	}
+	source, index, fingerprint, found, unavailableReason := e.staticPrototypeForRunWithReason(run)
+	if found {
+		e.preview.ArchiveStaticPreview(run, source, index, fingerprint)
+	}
+	p, ok := e.repo.PreviewByRun(runID)
+	if ok {
+		switch p.Status {
+		case domain.PreviewReady, domain.PreviewPending, domain.PreviewArchiving:
+			return true, nil
+		}
+	}
+	if !found && unavailableReason != "" {
+		return false, fmt.Errorf("%w: %s", ErrStaticPreviewWorkspaceUnavailable, unavailableReason)
+	}
+	return false, nil
 }
 
 func (e *Engine) ReleaseWorkspace(runID string) {
@@ -145,6 +190,9 @@ func (e *Engine) recoverBuiltPreviewArchives() {
 		if !ok || !run.WorkflowSnapshot.Preview.Static() || !run.WorkspaceCleanedAt.IsZero() {
 			continue
 		}
+		if e.defaultExecutionRunner(run) == "" && e.foreignWorkspaceBind(run) {
+			continue
+		}
 		if _, ok := e.repo.PreviewByRun(run.ID); ok {
 			continue
 		}
@@ -164,6 +212,9 @@ func (e *Engine) recoverMissingPreviewFinalizers() {
 			continue
 		}
 		if !run.WorkflowSnapshot.Preview.Static() {
+			continue
+		}
+		if e.defaultExecutionRunner(run) == "" && e.foreignWorkspaceBind(run) {
 			continue
 		}
 		if _, ok := e.repo.PreviewByRun(run.ID); ok {
@@ -226,6 +277,11 @@ func (e *Engine) cleanupWorkspace(run domain.Run, now time.Time) {
 		}
 		return
 	}
+	if run.Status == "succeeded" && run.WorkflowSnapshot.Preview.Static() && runnerID == "" && e.foreignWorkspaceBind(run) {
+		if _, ok := e.repo.PreviewByRun(run.ID); !ok {
+			return
+		}
+	}
 	managed, checkpointClaimed, releaseCheckpoint, checkpointErr := e.claimIdleConversationWorkspace(run, now)
 	if releaseCheckpoint != nil {
 		defer releaseCheckpoint()
@@ -235,6 +291,9 @@ func (e *Engine) cleanupWorkspace(run domain.Run, now time.Time) {
 		return
 	}
 	if managed && !checkpointClaimed {
+		return
+	}
+	if !managed && runnerID == "" && e.foreignWorkspaceBind(run) {
 		return
 	}
 	claimed, err := checkpointClaimed, error(nil)
@@ -254,35 +313,15 @@ func (e *Engine) cleanupWorkspace(run domain.Run, now time.Time) {
 			log.Printf("reset workspace cleanup %s: %v", run.ID, resetErr)
 		}
 	}
-	if runnerID == "" && !sharesWorkspace(run) && e.foreignWorkspaceBind(run) {
-		if !checkpointClaimed {
-			reset(fmt.Errorf("workspace belongs to %s:%s", run.WorkspaceHost, run.WorkspaceRoot))
-			return
-		}
-		meta, _ := e.repo.WorkspaceCheckpoint(run.ID)
-		ctx, stop := context.WithTimeout(context.Background(), 30*time.Second)
-		defer stop()
-		response, err := e.requestWorkspaceCheckpoint(ctx, run, domain.RunnerWorkspaceRequest{RunID: run.ID, Operation: domain.RunnerWorkspaceOperationReclaim, CheckpointLease: meta.LeaseToken})
-		if err == nil {
-			err = workspaceCheckpointResponseError(response)
-		}
-		// The Worker may have removed the checkout before the reply failed.
-		if err != nil && !e.workerWorkspaceMissing(context.Background(), run, meta.LeaseToken) {
-			reset(err)
-			return
-		}
-	} else {
-		retainCache := checkpointClaimed && run.Status != "succeeded" && run.Status != "cancelled"
-		if err := e.reclaimLocalRunWorkspace(run.ID, retainCache); err != nil {
-			reset(err)
-			return
-		}
-		if runnerID != "" {
-			if err := e.queueRunnerRunCleanup(run); err != nil {
-				reset(err)
-				return
-			}
-		}
+	meta, _ := e.repo.WorkspaceCheckpoint(run.ID)
+	retainCache := checkpointClaimed && run.Status != "succeeded" && run.Status != "cancelled"
+	if err := e.RuntimeFor(run).Reclaim(context.Background(), run, WorkspaceReclaimOptions{
+		CheckpointClaimed: checkpointClaimed,
+		LeaseToken:        meta.LeaseToken,
+		RetainCache:       retainCache,
+	}); err != nil {
+		reset(err)
+		return
 	}
 	if run.Status == "cancelled" {
 		e.cleanupCancelledRunBranches(run)
@@ -569,8 +608,25 @@ func (e *Engine) settleDeletedRunTasks(run domain.Run) error {
 
 func (e *Engine) reclaimSandboxes() {
 	live := e.liveSandboxRunIDs()
-	if err := e.sandboxes.ReclaimDependencyCaches(live, time.Now()); err != nil {
+	depKeep := append(make([]string, 0, len(live)*2), live...)
+	seenShared := map[string]bool{}
+	for _, runID := range live {
+		if run, err := e.repo.RunHeader(runID); err == nil && run.ID != "" {
+			if key := runtime.SharedDependencyCacheKey(run.ExecutionContext.ProjectID); key != "" && !seenShared[key] {
+				seenShared[key] = true
+				depKeep = append(depKeep, key)
+			}
+		}
+	}
+	if err := e.sandboxes.ReclaimDependencyCaches(depKeep, time.Now()); err != nil {
 		log.Printf("reclaim sandbox dependency caches: %v", err)
+	}
+	if cacheRoot := runtime.RepositoryCacheRoot(); cacheRoot != "" {
+		if removed, err := gitwork.ReclaimWorkspaceTemplates(cacheRoot, 7*24*time.Hour, time.Now()); err != nil {
+			log.Printf("reclaim workspace templates: %v", err)
+		} else if removed > 0 {
+			log.Printf("reclaimed %d stale workspace template(s)", removed)
+		}
 	}
 	n, err := e.sandboxes.ReclaimExcept(live)
 	if err != nil {

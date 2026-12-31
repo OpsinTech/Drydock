@@ -20,7 +20,35 @@ const (
 	dependencyCacheDirectory = ".loopforge-dependency-cache"
 	dependencyCacheMount     = "/loopforge-dependency-cache"
 	dependencyCacheMaxAge    = 7 * 24 * time.Hour
+	SharedDependencyCacheEnv = "AGENTFLOW_SHARED_DEP_CACHE"
 )
+
+// SharedDependencyCacheEnabled reports whether concurrent runs in the same
+// project may write to one shared dependency cache directory. It is disabled by
+// default because cross-run writes are a supply-chain and corruption risk;
+// operators opt in explicitly with AGENTFLOW_SHARED_DEP_CACHE=1/true/on/yes.
+func SharedDependencyCacheEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(SharedDependencyCacheEnv))) {
+	case "1", "true", "on", "yes", "enabled":
+		return true
+	}
+	return false
+}
+
+func sharedDependencyCacheEnabled() bool {
+	return SharedDependencyCacheEnabled()
+}
+
+// SharedDependencyCacheKey returns the cache directory name used for a shared
+// dependency scope (such as a project ID). Callers must gate sharing on
+// SharedDependencyCacheEnabled; cleanup uses this key unconditionally so active
+// shared caches survive a temporary opt-out.
+func SharedDependencyCacheKey(scope string) string {
+	if id := safeID(scope); id != "" {
+		return "shared-" + id
+	}
+	return ""
+}
 
 var packageCacheEnvironment = map[string]string{
 	"NPM_CONFIG_CACHE":     dependencyCacheMount + "/npm",
@@ -184,7 +212,7 @@ func (m *Manager) DiscardRunDependencyCache(runID string) error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	lock, err := m.acquireLock(ctx, id)
+	lock, err := m.acquireDepCacheLock(ctx, id, false)
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}
@@ -230,9 +258,14 @@ func (m *Manager) ReclaimDependencyCaches(liveRunIDs []string, now time.Time) er
 	if err != nil {
 		return err
 	}
-	keep := make(map[string]bool, len(liveRunIDs))
+	keep := make(map[string]bool, len(liveRunIDs)*2)
 	for _, id := range liveRunIDs {
-		keep[safeID(id)] = true
+		if raw := strings.TrimSpace(id); raw != "" {
+			keep[raw] = true
+		}
+		if sid := safeID(id); sid != "" {
+			keep[sid] = true
+		}
 	}
 	var sweepErr error
 	for _, entry := range entries {
@@ -242,14 +275,18 @@ func (m *Manager) ReclaimDependencyCaches(liveRunIDs []string, now time.Time) er
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		lock, err := m.acquireLock(ctx, entry.Name())
+		lock, err := m.acquireDepCacheLock(ctx, entry.Name(), false)
 		if err != nil {
 			continue
 		}
 		path := filepath.Join(cacheRoot, entry.Name())
 		info, err = os.Lstat(path)
 		if err == nil && info.IsDir() && now.Sub(info.ModTime()) >= dependencyCacheMaxAge {
-			sweepErr = errors.Join(sweepErr, removeDependencyCacheRoot(path))
+			if rmErr := removeDependencyCacheRoot(path); rmErr != nil {
+				sweepErr = errors.Join(sweepErr, rmErr)
+			} else {
+				_ = os.Remove(m.depCacheLockPath(entry.Name()))
+			}
 		}
 		_ = unlockFile(lock)
 	}

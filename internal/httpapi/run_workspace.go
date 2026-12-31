@@ -219,7 +219,7 @@ func (h *runsHandlers) runWorkspace(c *gin.Context) {
 	// owner has run a step of its own. Use that binding until the owner has one.
 	workspace := owner
 	if strings.TrimSpace(workspace.WorkspaceRoot) == "" {
-		workspace.WorkspaceHost, workspace.WorkspaceRoot = run.WorkspaceHost, run.WorkspaceRoot
+		workspace.WorkspaceHost, workspace.RuntimeNodeID, workspace.WorkspaceRoot = run.WorkspaceHost, run.RuntimeNodeID, run.WorkspaceRoot
 	}
 	root, reason := h.engine.LocalRunWorkspace(workspace)
 	if reason == "" {
@@ -338,6 +338,43 @@ func (h *runsHandlers) runWorkspace(c *gin.Context) {
 			return
 		}
 		path := strings.TrimSpace(c.Query("path"))
+		if c.Query("scope") == "branch" && c.Query("base") == "" {
+			// 分支视图只算一次 merge-base diff，避免先跑一遍无用的
+			// `git diff HEAD` 再丢弃。
+			hasBase := false
+			for _, repository := range workspaceRepositoryRoots(root, run) {
+				if repository.baseBranch != "" {
+					hasBase = true
+					break
+				}
+			}
+			diff, truncated, err := readWorkspaceBranchDiff(browseCtx, root, run, path)
+			if err != nil {
+				respondWorkspaceError(c, err)
+				return
+			}
+			payload := gin.H{"diff": diff, "truncated": truncated, "scope": "branch", "hasBranchDiff": hasBase}
+			if path != "" {
+				original, originalTruncated, err := readWorkspaceBranchBaseFile(browseCtx, root, run, path)
+				if err != nil {
+					respondWorkspaceError(c, err)
+					return
+				}
+				// 分支视图里被删除的文件在工作区中已不存在，把 modified 当成空串，
+				// 让前端能渲染成“已删除”而不是整个请求 404。真正不存在的文件（基线里
+				// 也没有、diff 也空）仍然报 404。
+				modified, _, err := readWorkspaceFile(root, path)
+				if err != nil && !(os.IsNotExist(err) && (diff != "" || original != "")) {
+					respondWorkspaceError(c, err)
+					return
+				}
+				payload["original"] = original
+				payload["modified"] = modified
+				payload["truncated"] = truncated || originalTruncated
+			}
+			c.JSON(http.StatusOK, payload)
+			return
+		}
 		diff, truncated, err := readWorkspaceDiff(browseCtx, root, run, path)
 		if err != nil {
 			respondWorkspaceError(c, err)
@@ -347,13 +384,21 @@ func (h *runsHandlers) runWorkspace(c *gin.Context) {
 			c.JSON(http.StatusOK, gin.H{"diff": diff, "truncated": truncated})
 			return
 		}
-		original, originalTruncated, err := readWorkspaceBaseFile(browseCtx, root, run, path)
+		// HEAD 视图里被删除的文件在工作区中已不存在，把 modified 当成空串，
+		// 让前端能渲染成“已删除”而不是整个请求 404。真正不存在的文件（基线里
+		// 也没有、diff 也空）仍然报 404。
+		workspaceRel, err := resolveWorkspacePathShape(path)
+		if err != nil {
+			respondWorkspaceError(c, err)
+			return
+		}
+		original, originalTruncated, err := readWorkspaceFileAtBase(browseCtx, root, run, workspaceRel, false)
 		if err != nil {
 			respondWorkspaceError(c, err)
 			return
 		}
 		modified, _, err := readWorkspaceFile(root, path)
-		if err != nil {
+		if err != nil && !(os.IsNotExist(err) && (diff != "" || original != "")) {
 			respondWorkspaceError(c, err)
 			return
 		}
@@ -409,7 +454,7 @@ func (h *runsHandlers) respondWorkspaceUnavailable(c *gin.Context, run, owner do
 	payload := workspaceUnavailablePayload(run, reason)
 	payload["unavailableStatus"] = status
 	if owner.ID != "" {
-		if runnerID := h.engine.RunExecutionRunner(owner); runnerID != "" || owner.WorkspaceHost != "" {
+		if runnerID := h.engine.RunExecutionRunner(owner); runnerID != "" || owner.EffectiveRuntimeNodeID() != "" {
 			if location := h.nativeWorkspaceLocation(c.Request, run, runnerID); location != nil {
 				payload["location"] = location
 			}
@@ -507,7 +552,7 @@ func (h *runsHandlers) proxyRunnerWorkspace(c *gin.Context, run, owner domain.Ru
 	}
 	request := domain.RunnerWorkspaceRequest{
 		RunID: runnerWorkspaceRunID(run), RunStatus: run.Status, WorkspaceLayout: run.ExecutionContext.RunnerWorkspaceLayout, Operation: operation,
-		Path: path, Query: c.Query("q"), Ref: ref, Repositories: run.RepositoryContexts(),
+		Path: path, Query: c.Query("q"), Ref: ref, Scope: strings.TrimSpace(c.Query("scope")), Repositories: run.RepositoryContexts(),
 	}
 	if run.IsWorkspace() && len(request.Repositories) == 0 && request.WorkspaceLayout == domain.RunnerWorkspaceLayoutShared && request.ReadsGit() {
 		if err := h.engine.BindConversationGitRead(run, &request); err != nil {
@@ -618,18 +663,11 @@ func respondWorkspaceError(c *gin.Context, err error) {
 }
 
 func resolveWorkspacePath(root, raw string, wantDir bool) (string, string, error) {
-	raw = strings.TrimSpace(raw)
-	if strings.ContainsRune(raw, '\x00') || filepath.IsAbs(raw) {
-		return "", "", fmt.Errorf("invalid workspace path")
+	rel, err := resolveWorkspacePathShape(raw)
+	if err != nil {
+		return "", "", err
 	}
-	rel := filepath.Clean(filepath.FromSlash(raw))
-	if rel == "." {
-		rel = ""
-	}
-	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || workspacePathSensitive(filepath.ToSlash(rel)) {
-		return "", "", fmt.Errorf("workspace path is not accessible")
-	}
-	target := filepath.Join(root, rel)
+	target := filepath.Join(root, filepath.FromSlash(rel))
 	info, err := os.Lstat(target)
 	if err != nil {
 		return "", "", err
@@ -655,7 +693,26 @@ func resolveWorkspacePath(root, raw string, wantDir bool) (string, string, error
 	if err != nil || contained == ".." || strings.HasPrefix(contained, ".."+string(filepath.Separator)) {
 		return "", "", fmt.Errorf("workspace path escapes its root")
 	}
-	return target, filepath.ToSlash(rel), nil
+	return target, rel, nil
+}
+
+// resolveWorkspacePathShape validates a workspace-relative path without
+// requiring it to exist in the worktree. The branch view needs it for files a
+// commit deleted: their content only lives in the base revision, so the
+// existing-file check in resolveWorkspacePath would reject them.
+func resolveWorkspacePathShape(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if strings.ContainsRune(raw, 0) || filepath.IsAbs(raw) || strings.HasPrefix(raw, ":") {
+		return "", fmt.Errorf("invalid workspace path")
+	}
+	rel := filepath.Clean(filepath.FromSlash(raw))
+	if rel == "." {
+		rel = ""
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || strings.HasPrefix(rel, ":") || workspacePathSensitive(filepath.ToSlash(rel)) {
+		return "", fmt.Errorf("workspace path is not accessible")
+	}
+	return filepath.ToSlash(rel), nil
 }
 
 func workspacePathSensitive(rel string) bool {
@@ -831,12 +888,21 @@ func collectWorkspaceGitRepositories(root string, run domain.Run) []string {
 	return names
 }
 
-func workspaceRepositoryRoots(root string, run domain.Run) []struct{ path, label string } {
+// workspaceRepositoryRoot 是一个工作区仓库根目录。baseBranch 与 path/label
+// 一起携带，读取基线时必须用它而不是按下标回查 run.RepositoryContexts()：
+// 上面的循环会跳过逃逸目录，下标与上下文列表不再一一对应。
+type workspaceRepositoryRoot struct {
+	path       string
+	label      string
+	baseBranch string
+}
+
+func workspaceRepositoryRoots(root string, run domain.Run) []workspaceRepositoryRoot {
 	repositories := run.RepositoryContexts()
 	if len(repositories) == 0 {
-		return []struct{ path, label string }{{root, ""}}
+		return []workspaceRepositoryRoot{{path: root}}
 	}
-	result := make([]struct{ path, label string }, 0, len(repositories))
+	result := make([]workspaceRepositoryRoot, 0, len(repositories))
 	for _, repository := range repositories {
 		dir := filepath.Clean(filepath.FromSlash(repository.WorkspaceDir))
 		if dir == "." {
@@ -845,7 +911,11 @@ func workspaceRepositoryRoots(root string, run domain.Run) []struct{ path, label
 		if dir == ".." || strings.HasPrefix(dir, ".."+string(filepath.Separator)) {
 			continue
 		}
-		result = append(result, struct{ path, label string }{filepath.Join(root, dir), filepath.ToSlash(dir)})
+		result = append(result, workspaceRepositoryRoot{
+			path:       filepath.Join(root, dir),
+			label:      filepath.ToSlash(dir),
+			baseBranch: repositoryBaseBranchName(repository),
+		})
 	}
 	return result
 }
@@ -885,9 +955,11 @@ func collectWorkspaceChanges(ctx context.Context, root string, run domain.Run) (
 func readWorkspaceDiff(ctx context.Context, root string, run domain.Run, raw string) (string, bool, error) {
 	raw = strings.TrimSpace(raw)
 	if raw != "" {
-		if _, _, err := resolveWorkspacePath(root, raw, false); err != nil {
+		workspaceRel, err := resolveWorkspacePathShape(raw)
+		if err != nil {
 			return "", false, err
 		}
+		raw = workspaceRel
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -906,7 +978,12 @@ func readWorkspaceDiff(ctx context.Context, root string, run domain.Run, raw str
 		}
 		// Browsing must never take .git/index.lock: a concurrent preparation
 		// or commit would otherwise fail with "index.lock: File exists".
-		args := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color", "HEAD", "--"}
+		label := strings.Trim(repository.label, "/")
+		args := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color"}
+		if label != "" {
+			args = append(args, "--src-prefix=a/"+label+"/", "--dst-prefix=b/"+label+"/")
+		}
+		args = append(args, "HEAD", "--")
 		if rel != "" {
 			args = append(args, filepath.FromSlash(rel))
 		}
@@ -914,7 +991,7 @@ func readWorkspaceDiff(ctx context.Context, root string, run domain.Run, raw str
 		if err != nil {
 			return "", false, fmt.Errorf("read git diff: %w", err)
 		}
-		combined.Write(out)
+		combined.Write(filterSensitiveUnifiedDiff(out, repository.label))
 		if combined.Len() > workspaceFileLimit {
 			return combined.String()[:workspaceFileLimit], true, nil
 		}
@@ -922,11 +999,100 @@ func readWorkspaceDiff(ctx context.Context, root string, run domain.Run, raw str
 	return combined.String(), false, nil
 }
 
+func readWorkspaceBranchDiff(ctx context.Context, root string, run domain.Run, raw string) (string, bool, error) {
+	raw = strings.TrimSpace(raw)
+	if raw != "" {
+		// 用 shape 校验：分支视图里被删除的文件已不在工作树中，但仍需要 diff。
+		workspaceRel, err := resolveWorkspacePathShape(raw)
+		if err != nil {
+			return "", false, err
+		}
+		raw = workspaceRel
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var combined bytes.Buffer
+	repositories := workspaceRepositoryRoots(root, run)
+	for _, repository := range repositories {
+		if _, err := os.Stat(filepath.Join(repository.path, ".git")); err != nil {
+			continue
+		}
+		rel := raw
+		if repository.label != "" {
+			prefix := strings.TrimSuffix(repository.label, "/") + "/"
+			if raw != "" && !strings.HasPrefix(raw, prefix) {
+				continue
+			}
+			rel = strings.TrimPrefix(raw, prefix)
+		}
+		base := workspaceBranchBase(ctx, repository.path, repository.baseBranch)
+		label := strings.Trim(repository.label, "/")
+		args := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color"}
+		if label != "" {
+			args = append(args, "--src-prefix=a/"+label+"/", "--dst-prefix=b/"+label+"/")
+		}
+		args = append(args, base, "--")
+		if rel != "" {
+			args = append(args, filepath.FromSlash(rel))
+		}
+		out, err := gitwork.ReadWorkspaceGit(ctx, repository.path, args...)
+		if err != nil {
+			return "", false, fmt.Errorf("read branch diff: %w", err)
+		}
+		combined.Write(filterSensitiveUnifiedDiff(out, repository.label))
+		if combined.Len() > workspaceFileLimit {
+			return combined.String()[:workspaceFileLimit], true, nil
+		}
+	}
+	return combined.String(), false, nil
+}
+
+// workspaceBranchBase picks the merge base of the recorded branch when it is
+// available locally. A missing branch or shallow history falls back to HEAD,
+// preserving the default diff while still showing edits since the work began.
+func workspaceBranchBase(ctx context.Context, dir, branch string) string {
+	branch = strings.TrimSpace(branch)
+	if branch == "" || strings.HasPrefix(branch, "-") || strings.Contains(branch, "..") || strings.ContainsAny(branch, " \t\r\n~^:?*[\\") {
+		return "HEAD"
+	}
+	for _, candidate := range []string{"origin/" + branch, branch, "refs/remotes/origin/" + branch} {
+		out, err := gitwork.ReadWorkspaceGit(ctx, dir, "merge-base", "HEAD", candidate)
+		if err != nil {
+			continue
+		}
+		sha := strings.TrimSpace(string(out))
+		if sha != "" {
+			return sha
+		}
+	}
+	return "HEAD"
+}
+
+func readWorkspaceBranchBaseFile(ctx context.Context, root string, run domain.Run, raw string) (string, bool, error) {
+	// 用 shape 校验：分支视图里被删除的文件已不在工作树中，但基线版本还在。
+	workspaceRel, err := resolveWorkspacePathShape(raw)
+	if err != nil {
+		return "", false, err
+	}
+	return readWorkspaceFileAtBase(ctx, root, run, workspaceRel, true)
+}
+
 func readWorkspaceBaseFile(ctx context.Context, root string, run domain.Run, raw string) (string, bool, error) {
+	// HEAD 视图保持既有契约：文件必须存在于工作树中，不存在的路径报
+	// os.IsNotExist，和 /workspace/diff 的 HEAD 分支一致。
 	_, workspaceRel, err := resolveWorkspacePath(root, raw, false)
 	if err != nil {
 		return "", false, err
 	}
+	return readWorkspaceFileAtBase(ctx, root, run, workspaceRel, false)
+}
+
+// readWorkspaceFileAtBase reads the version of one workspace file on a git
+// revision. useBranchBase=false pins the revision to HEAD (uncommitted view);
+// true resolves the recorded repository base branch's merge base so the file
+// can be compared against the branch baseline the panel also diffs against.
+// workspaceRel is already validated and slash-separated.
+func readWorkspaceFileAtBase(ctx context.Context, root string, run domain.Run, workspaceRel string, useBranchBase bool) (string, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	for _, repository := range workspaceRepositoryRoots(root, run) {
@@ -941,12 +1107,19 @@ func readWorkspaceBaseFile(ctx context.Context, root string, run domain.Run, raw
 		if _, err := os.Stat(filepath.Join(repository.path, ".git")); err != nil {
 			continue
 		}
-		// The base is HEAD's blob. A path HEAD never had (untracked, or
-		// registered with `git add -N` by a node) has an empty base.
-		if _, err := gitwork.ReadWorkspaceGit(ctx, repository.path, "cat-file", "-e", "HEAD:"+filepath.ToSlash(rel)); err != nil {
+		base := "HEAD"
+		if useBranchBase {
+			base = workspaceBranchBase(ctx, repository.path, repository.baseBranch)
+		}
+		path := filepath.ToSlash(rel)
+		// A path the base revision never had (untracked, or registered with
+		// `git add -N` by a node) has an empty base. Directories are not
+		// blobs and must not be previewed as base files.
+		kindOut, err := gitwork.ReadWorkspaceGit(ctx, repository.path, "cat-file", "-t", base+":"+path)
+		if err != nil || strings.TrimSpace(string(kindOut)) != "blob" {
 			return "", false, nil
 		}
-		out, err := gitwork.ReadWorkspaceGit(ctx, repository.path, "show", "HEAD:"+filepath.ToSlash(rel))
+		out, err := gitwork.ReadWorkspaceGit(ctx, repository.path, "show", base+":"+path)
 		if err != nil {
 			return "", false, fmt.Errorf("read base file: %w", err)
 		}
@@ -977,17 +1150,193 @@ func safeGitObjectID(raw string) (string, bool) {
 
 func workspaceLogicalPath(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
-	if strings.ContainsRune(raw, '\x00') || filepath.IsAbs(raw) {
+	if strings.ContainsRune(raw, '\x00') || filepath.IsAbs(raw) || strings.HasPrefix(raw, ":") {
 		return "", fmt.Errorf("invalid workspace path")
 	}
 	rel := filepath.Clean(filepath.FromSlash(raw))
 	if rel == "." {
 		rel = ""
 	}
-	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || workspacePathSensitive(filepath.ToSlash(rel)) {
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || strings.HasPrefix(rel, ":") || workspacePathSensitive(filepath.ToSlash(rel)) {
 		return "", fmt.Errorf("workspace path is not accessible")
 	}
 	return filepath.ToSlash(rel), nil
+}
+
+func parseUnifiedDiffGitPath(raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", false
+	}
+	if strings.HasPrefix(raw, "\"") {
+		unquoted, err := strconv.Unquote(raw)
+		if err != nil {
+			return "", false
+		}
+		raw = unquoted
+	}
+	if raw == "/dev/null" {
+		return "", true
+	}
+	for _, prefix := range []string{"a/", "b/"} {
+		if strings.HasPrefix(raw, prefix) {
+			raw = strings.TrimPrefix(raw, prefix)
+			break
+		}
+	}
+	return raw, true
+}
+
+func unifiedDiffHeaderPaths(line string) (paths []string, ambiguous bool) {
+	trimmed := strings.TrimRight(line, "\r\n")
+	switch {
+	case strings.HasPrefix(trimmed, "diff --git "):
+		rest := strings.TrimPrefix(trimmed, "diff --git ")
+		var toks []string
+		for len(rest) > 0 {
+			rest = strings.TrimLeft(rest, " \t")
+			if rest == "" {
+				break
+			}
+			if rest[0] == '"' {
+				i := 1
+				for i < len(rest) {
+					if rest[i] == '\\' && i+1 < len(rest) {
+						i += 2
+						continue
+					}
+					if rest[i] == '"' {
+						i++
+						break
+					}
+					i++
+				}
+				toks = append(toks, rest[:i])
+				rest = rest[i:]
+			} else if idx := strings.Index(rest, " \""); idx >= 0 {
+				toks = append(toks, rest[:idx])
+				rest = rest[idx+1:]
+			} else if idx := strings.LastIndex(rest, " b/"); idx > 0 {
+				toks = append(toks, rest[:idx], rest[idx+1:])
+				rest = ""
+			} else {
+				toks = append(toks, rest)
+				rest = ""
+			}
+		}
+		for _, tok := range toks {
+			p, ok := parseUnifiedDiffGitPath(tok)
+			if !ok {
+				return nil, true
+			}
+			if p != "" {
+				paths = append(paths, p)
+			}
+			for _, frag := range strings.Fields(tok) {
+				if fp, ok := parseUnifiedDiffGitPath(frag); ok && fp != "" {
+					paths = append(paths, fp)
+				}
+			}
+		}
+		return paths, len(toks) < 2
+	case strings.HasPrefix(trimmed, "--- "), strings.HasPrefix(trimmed, "+++ "):
+		rest := strings.TrimPrefix(strings.TrimPrefix(trimmed, "--- "), "+++ ")
+		if tabIdx := strings.IndexByte(rest, '\t'); tabIdx >= 0 && !strings.HasPrefix(rest, "\"") {
+			rest = rest[:tabIdx]
+		}
+		if p, ok := parseUnifiedDiffGitPath(rest); ok && p != "" {
+			paths = append(paths, p)
+		} else if !ok {
+			return nil, true
+		}
+		return paths, false
+	case strings.HasPrefix(trimmed, "rename from "), strings.HasPrefix(trimmed, "rename to "):
+		rest := strings.TrimPrefix(strings.TrimPrefix(trimmed, "rename from "), "rename to ")
+		if p, ok := parseUnifiedDiffGitPath(rest); ok && p != "" {
+			paths = append(paths, p)
+		} else if !ok {
+			return nil, true
+		}
+		return paths, false
+	}
+	return nil, false
+}
+
+func filterSensitiveUnifiedDiff(raw []byte, repoLabel string) []byte {
+	if len(raw) == 0 {
+		return raw
+	}
+	label := strings.Trim(filepath.ToSlash(strings.TrimSpace(repoLabel)), "/")
+	if label == "." {
+		label = ""
+	}
+	lines := bytes.SplitAfter(raw, []byte("\n"))
+	var out bytes.Buffer
+	var section [][]byte
+	flush := func() {
+		if len(section) == 0 {
+			return
+		}
+		isDiff := false
+		drop := false
+		checkPath := func(p string) {
+			p = strings.TrimPrefix(filepath.ToSlash(p), "./")
+			if p == "" || p == "." || p == "/dev/null" {
+				return
+			}
+			if workspacePathSensitive(p) {
+				drop = true
+				return
+			}
+			if label != "" && p != label && !strings.HasPrefix(p, label+"/") {
+				if workspacePathSensitive(filepath.ToSlash(filepath.Join(label, p))) {
+					drop = true
+				}
+			}
+		}
+		inHunk := false
+		for _, line := range section {
+			text := string(line)
+			if strings.HasPrefix(text, "diff --git ") {
+				isDiff = true
+				inHunk = false
+			}
+			if inHunk {
+				continue
+			}
+			trimmed := strings.TrimRight(text, "\r\n")
+			if strings.HasPrefix(trimmed, "@@ ") || strings.HasPrefix(trimmed, "Binary files ") {
+				inHunk = true
+				continue
+			}
+			paths, ambiguous := unifiedDiffHeaderPaths(text)
+			if ambiguous {
+				drop = true
+			}
+			for _, p := range paths {
+				checkPath(p)
+			}
+		}
+		if isDiff && drop {
+			section = section[:0]
+			return
+		}
+		for _, line := range section {
+			out.Write(line)
+		}
+		section = section[:0]
+	}
+	for _, line := range lines {
+		if len(line) == 0 {
+			continue
+		}
+		if bytes.HasPrefix(line, []byte("diff --git ")) {
+			flush()
+		}
+		section = append(section, line)
+	}
+	flush()
+	return out.Bytes()
 }
 
 func findWorkspaceRepository(root string, run domain.Run, name string) (path, label string, ok bool) {
@@ -1113,7 +1462,12 @@ func readWorkspaceGitBlob(ctx context.Context, root string, run domain.Run, raw,
 		if _, err := os.Stat(filepath.Join(repository.path, ".git")); err != nil {
 			continue
 		}
-		out, err := gitwork.ReadWorkspaceGit(ctx, repository.path, "show", object+":"+fileRel)
+		spec := object + ":" + fileRel
+		kindOut, err := gitwork.ReadWorkspaceGit(ctx, repository.path, "cat-file", "-t", spec)
+		if err != nil || strings.TrimSpace(string(kindOut)) != "blob" {
+			return "", 0, nil
+		}
+		out, err := gitwork.ReadWorkspaceGit(ctx, repository.path, "show", spec)
 		if err != nil {
 			return "", 0, nil
 		}

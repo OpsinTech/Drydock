@@ -1117,6 +1117,31 @@ func sortRunnerTasksByCreated(tasks []domain.RunnerTask) {
 	sort.Slice(tasks, func(i, j int) bool { return tasks[i].CreatedAt.Before(tasks[j].CreatedAt) })
 }
 
+// LatestRunnerWorkspaceFacts returns the workspace facts most recently
+// reported by a successful runner task of the Run. It backs engines that do
+// not hold the in-memory cache (for example an API instance separate from the
+// worker that dispatched the runner task).
+func (r *RunnersRepo) LatestRunnerWorkspaceFacts(runID string) (domain.RunnerWorkspaceFacts, bool, error) {
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return domain.RunnerWorkspaceFacts{}, false, nil
+	}
+	var rows []runnerTaskRow
+	if err := r.DB.Where("status = ?", domain.RunnerTaskSuccess).
+		Where(r.sqlJSONText("$.runId")+" = ?", "$.runId", runID).
+		Order("created_at DESC").Find(&rows).Error; err != nil {
+		return domain.RunnerWorkspaceFacts{}, false, err
+	}
+	for _, row := range rows {
+		task := runnerTaskFromRow(row)
+		if task.RunID != runID || task.Outputs == nil || task.Outputs.Facts == nil {
+			continue
+		}
+		return *task.Outputs.Facts, true, nil
+	}
+	return domain.RunnerWorkspaceFacts{}, false, nil
+}
+
 // ActiveRunnerTasksForRun lists the queued/leased/running tasks of a Run.
 func (r *RunnersRepo) ActiveRunnerTasksForRun(runID string) ([]domain.RunnerTask, error) {
 	runID = strings.TrimSpace(runID)

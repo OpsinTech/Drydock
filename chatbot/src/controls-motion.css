@@ -3,7 +3,7 @@
   --control-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --control-ring: color-mix(
     in srgb,
-    var(--home-blue, #5273dc) 68%,
+    var(--home-blue, #1677ff) 68%,
     transparent
   );
 }

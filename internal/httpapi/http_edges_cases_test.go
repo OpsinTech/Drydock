@@ -331,7 +331,7 @@ func TestBrowserStreamPublishReadAndDeniedExecute(t *testing.T) {
 	close(commands)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go s.execute(ctx, cancel, commands, false)
+	go s.execute(ctx, cancel, commands)
 	_, raw, _ = ws.ReadMessage()
 	if !strings.Contains(string(raw), "无权") {
 		t.Fatalf("denied execute=%s", raw)
@@ -351,7 +351,7 @@ func TestBrowserStreamReadRefreshAndCanceledLoops(t *testing.T) {
 		s := &browserStream{ws: ws}
 		streams <- s
 		ctx, cancel := context.WithCancel(context.Background())
-		go s.read(cancel, commands)
+		go s.read(ctx, cancel, commands)
 		<-ctx.Done()
 		_ = ws.Close()
 		close(done)

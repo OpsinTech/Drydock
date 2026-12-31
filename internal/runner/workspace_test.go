@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -237,5 +238,61 @@ func TestRunnerReadWorkspaceBaseFileForIntentToAdd(t *testing.T) {
 		if err != nil || truncated || got != want {
 			t.Fatalf("%s: base=%q truncated=%v err=%v", path, got, truncated, err)
 		}
+	}
+}
+
+// Deleted tracked files still render a single-file diff in the default HEAD
+// view; paths absent from both working tree and HEAD still return 404.
+func TestRunnerWorkspaceDiffAllowsDeletedTrackedFile(t *testing.T) {
+	root := t.TempDir()
+	workspace := filepath.Join(root, "runs", "run-deleted", "workspace")
+	if err := os.MkdirAll(workspace, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", workspace}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	git("config", "user.name", "Runner Test")
+	git("config", "user.email", "runner@example.com")
+	if err := os.WriteFile(filepath.Join(workspace, "deleted.txt"), []byte("tracked\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "deleted.txt")
+	git("commit", "-qm", "tracked")
+	if err := os.Remove(filepath.Join(workspace, "deleted.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	d := &Daemon{cfg: Config{DefaultWorkspaceRoot: root}}
+	request := domain.RunnerWorkspaceRequest{
+		RunID: "run-deleted", RunStatus: "succeeded",
+		WorkspaceLayout: domain.RunnerWorkspaceLayoutShared,
+		Operation:       domain.RunnerWorkspaceOperationDiff,
+		Path:            "deleted.txt",
+	}
+	response := d.readRunnerWorkspace(context.Background(), request)
+	if response.Error != "" || response.Status != http.StatusOK {
+		t.Fatalf("deleted diff failed: status=%d error=%q", response.Status, response.Error)
+	}
+	var payload struct {
+		Original string `json:"original"`
+		Modified string `json:"modified"`
+		Diff     string `json:"diff"`
+	}
+	if err := json.Unmarshal(response.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Original != "tracked\n" || payload.Modified != "" || !strings.Contains(payload.Diff, "deleted.txt") {
+		t.Fatalf("deleted diff payload = %+v", payload)
+	}
+
+	request.Path = "missing.txt"
+	missing := d.readRunnerWorkspace(context.Background(), request)
+	if missing.Status != http.StatusNotFound {
+		t.Fatalf("missing diff status = %d error = %q, want 404", missing.Status, missing.Error)
 	}
 }

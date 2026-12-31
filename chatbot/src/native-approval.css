@@ -17,7 +17,7 @@
   padding: 16px 18px;
   background: var(--hui-surface);
   border: 1px solid var(--hui-border);
-  border-radius: 14px;
+  border-radius: 10px;
   box-shadow: var(--hui-panel-shadow);
 }
 .native-approval-head {

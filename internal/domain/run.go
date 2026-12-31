@@ -17,6 +17,7 @@ type Run struct {
 	LeaseUntil         time.Time          `json:"leaseUntil,omitempty"`
 	Generation         int                `json:"executionGeneration,omitempty"`
 	WorkspaceHost      string             `json:"workspaceHost,omitempty"`
+	RuntimeNodeID      string             `json:"runtimeNodeId,omitempty"`
 	WorkspaceEditorID  int64              `json:"workspaceEditorId,omitempty"`
 	WorkspaceEditUntil time.Time          `json:"workspaceEditUntil,omitempty"`
 	WorkspaceRoot      string             `json:"workspaceRoot,omitempty"`
@@ -53,6 +54,36 @@ type Run struct {
 	CreatedAt         time.Time           `json:"createdAt"`
 	UpdatedAt         time.Time           `json:"updatedAt"`
 	Revision          int                 `json:"revision"`
+	// Preview is a read-time summary of the run's served static preview. It is
+	// never persisted on the run record.
+	Preview *RunPreviewSummary `json:"preview,omitempty"`
+}
+
+// RunPreviewSummary is the lightweight preview view attached to a run payload
+// so the UI can offer the prototype page without a second request.
+type RunPreviewSummary struct {
+	ID           string    `json:"id"`
+	Status       string    `json:"status"`
+	Kind         string    `json:"kind,omitempty"`
+	SourcePath   string    `json:"sourcePath,omitempty"`
+	EntryFile    string    `json:"entryFile,omitempty"`
+	FileCount    int       `json:"fileCount,omitempty"`
+	ExpandedSize int64     `json:"expandedSize,omitempty"`
+	UpdatedAt    time.Time `json:"updatedAt,omitempty"`
+}
+
+// PreviewSummary reduces a stored preview to what run readers need.
+func PreviewSummary(p RunPreview) *RunPreviewSummary {
+	return &RunPreviewSummary{
+		ID:           p.ID,
+		Status:       p.Status,
+		Kind:         p.Kind,
+		SourcePath:   p.SourcePath,
+		EntryFile:    p.EntryFile,
+		FileCount:    p.FileCount,
+		ExpandedSize: p.ExpandedSize,
+		UpdatedAt:    p.UpdatedAt,
+	}
 }
 
 const RunKindWorkspace = "workspace"
@@ -60,6 +91,15 @@ const ConversationWorkspaceWorkflowID = "conversation-workspace"
 
 // IsWorkspace distinguishes an on-demand chat workspace from a scheduled LOOP.
 func (r Run) IsWorkspace() bool { return r.Kind == RunKindWorkspace }
+
+// EffectiveRuntimeNodeID resolves the runtime node owning this run's workspace,
+// preferring RuntimeNodeID and falling back to legacy WorkspaceHost.
+func (r Run) EffectiveRuntimeNodeID() string {
+	if nodeID := strings.TrimSpace(r.RuntimeNodeID); nodeID != "" {
+		return nodeID
+	}
+	return strings.TrimSpace(r.WorkspaceHost)
+}
 
 // FailedBeforeAutoAssignment reports whether a project-auto run failed while waiting for a machine.
 func (r Run) FailedBeforeAutoAssignment() bool {

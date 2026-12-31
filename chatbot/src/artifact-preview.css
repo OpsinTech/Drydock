@@ -155,6 +155,27 @@ html[data-theme="dark"]
 html[data-theme="dark"] .artifact-preview .artifact-preview-actions a:hover {
   background: rgb(237 237 240 / 4%);
 }
+
+/* Generated workspace outputs: line-numbered source and safe HTML preview. */
+.artifact-preview .artifact-source-lines {
+  overflow-x: auto;
+}
+.artifact-preview .artifact-source-line {
+  display: flex;
+  min-width: max-content;
+  line-height: 1.55;
+}
+.artifact-preview .artifact-source-no {
+  width: 36px;
+  flex: none;
+  padding-right: 10px;
+  color: var(--muted);
+  text-align: right;
+  user-select: none;
+}
+.artifact-preview .artifact-source-code {
+  white-space: pre;
+}
 @media (max-width: 767px) {
   .artifact-preview .artifact-preview-file-row {
     padding-inline: 12px;

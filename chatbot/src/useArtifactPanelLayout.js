@@ -232,7 +232,7 @@ export function useArtifactPanelLayout(root, onClose, nodeId = null, open = true
     if (nodeId && !compact && !nodeLayout.current) {
       nodeLayout.current = { preferred: current.current.preferred, covered: current.current.covered };
       if (!current.current.covered)
-        change({ preferred: Math.max(current.current.width, Math.min(820, innerWidth * .48)), covered: false }, false);
+        change({ preferred: Math.max(current.current.width, Math.min(960, innerWidth * .58)), covered: false }, false);
     } else if (!nodeId && nodeLayout.current) {
       const previous = nodeLayout.current;
       nodeLayout.current = null;

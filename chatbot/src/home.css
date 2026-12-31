@@ -1,13 +1,13 @@
 /* Grasp-inspired home composition. Harness icon motion lives in harness-icons.css. */
 .home-shell {
-  --home-canvas: #fff;
-  --home-sidebar: #fff;
-  --home-ink: #18181b;
-  --home-secondary: #71717a;
-  --home-border: #e5e5e8;
-  --home-blue: #5273dc;
+  --home-canvas: #f4f6fa;
+  --home-sidebar: #ffffff;
+  --home-ink: #1d2129;
+  --home-secondary: #4e5969;
+  --home-border: #e5eaf2;
+  --home-blue: #1677ff;
   --home-ease: cubic-bezier(0.22, 1, 0.36, 1);
-  grid-template-rows: 58px minmax(0, 1fr);
+  grid-template-rows: 52px minmax(0, 1fr);
   color: var(--home-ink);
   background: var(--home-canvas);
 }
@@ -129,7 +129,7 @@
 .home-shell .welcome {
   width: 100%;
   max-width: 768px;
-  margin: 0 auto 28px;
+  margin: 0 auto 22px;
 }
 .home-emblem {
   display: grid;
@@ -186,7 +186,7 @@
 }
 .home-shell .composer {
   border: 1px solid var(--home-border);
-  border-radius: 17px;
+  border-radius: 14px;
   box-shadow:
     0 4px 6px #17284003,
     0 10px 35px #17284005;
@@ -201,7 +201,7 @@
     0 10px 35px #17284008;
 }
 .home-shell .composer-context {
-  height: 40px;
+  height: 34px;
   padding: 4px 12px 0;
   border-bottom: 0;
 }
@@ -210,8 +210,8 @@
   font-size: 11px;
 }
 .home-shell .composer textarea {
-  min-height: 94px;
-  padding: 15px 18px 12px;
+  min-height: 84px;
+  padding: 13px 16px 10px;
   font-size: 14px;
 }
 .home-shell .composer textarea::placeholder {
@@ -263,7 +263,7 @@
   gap: 12px;
 }
 .home-starter {
-  --starter-color: #5577d5;
+  --starter-color: #1677ff;
   display: flex;
   flex-direction: column;
   position: relative;
@@ -271,7 +271,7 @@
   padding: 16px;
   overflow: hidden;
   border: 1px solid var(--home-border);
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--surface);
   text-align: left;
   transition:
@@ -280,10 +280,10 @@
     transform 220ms ease;
 }
 .home-starter-violet {
-  --starter-color: #8a6aca;
+  --starter-color: #4096ff;
 }
 .home-starter-green {
-  --starter-color: #3a8c7d;
+  --starter-color: #00b42a;
 }
 .home-starter:hover,
 .home-starter:focus-visible {
@@ -361,22 +361,22 @@
   line-height: 1.7;
 }
 [data-theme="dark"] .home-shell {
-  --home-canvas: #141417;
-  --home-sidebar: #141417;
-  --home-ink: #ededf0;
-  --home-secondary: #a1a1aa;
-  --home-border: #26262b;
-  --home-blue: #8ca6f2;
-  --surface: #141417;
+  --home-canvas: #0f131a;
+  --home-sidebar: #161b24;
+  --home-ink: #edf1f7;
+  --home-secondary: #8b96a8;
+  --home-border: #252e3d;
+  --home-blue: #529bff;
+  --surface: #161b24;
 }
 [data-theme="dark"] .home-shell .home-starter-blue {
-  --starter-color: #8ca6f2;
+  --starter-color: #529bff;
 }
 [data-theme="dark"] .home-shell .home-starter-violet {
-  --starter-color: #b29ade;
+  --starter-color: #4096ff;
 }
 [data-theme="dark"] .home-shell .home-starter-green {
-  --starter-color: #7fbdaf;
+  --starter-color: #23c343;
 }
 [data-theme="dark"] .home-shell .home-starter:is(:hover, :focus-visible) {
   box-shadow: 0 12px 26px -10px
@@ -408,7 +408,7 @@
     grid-area: 1 / 1 / -1 / -1;
     position: absolute;
     right: 0;
-    top: 58px;
+    top: 52px;
     bottom: 0;
     width: min(100%, 480px);
     z-index: 30;
@@ -417,7 +417,7 @@
 }
 @media (max-width: 850px) {
   .home-shell .brand {
-    height: 58px;
+    height: 52px;
     background: var(--home-canvas);
   }
   .home-shell .conversation-header {
@@ -429,7 +429,7 @@
   }
   .home-shell .conversation-sidebar,
   .home-shell .side-panel {
-    top: 58px;
+    top: 52px;
   }
   .home-shell .empty-conversation {
     padding-top: clamp(32px, 8vh, 80px);

@@ -3,6 +3,9 @@ package runtime
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 
@@ -31,6 +34,21 @@ const (
 var zcodeHostEnv = []string{
 	"ZCODE_BUILTIN_PROVIDER_CONFIG_FILE", "ZCODE_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE", "ZCODE_STORAGE_DIR", "ZCODE_SESSION_DB_PATH",
 	"ZCODE_BASE_URL", "ZCODE_ENDPOINT_ORIGIN", "ZCODE_OFFICIAL_ENDPOINT", "ZCODE_OFFICIAL_ENDPOINT_TOKEN", "ZCODE_API_KEY", "ZCODE_MODEL",
+}
+
+// isZCodeBigModelEndpoint reports whether baseURL is one of BigModel's own
+// gateways, the only Chat Completions hosts that accept ZCode's `thinking`
+// switch. Any other OpenAI-compatible server is treated as strict.
+func isZCodeBigModelEndpoint(baseURL string) bool {
+	endpoint, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(endpoint.Hostname()) {
+	case "open.bigmodel.cn", "api.z.ai":
+		return true
+	}
+	return false
 }
 
 // ZCode can rebuild its provider registry when a background agent starts or
@@ -98,9 +116,15 @@ func applyZCodeCredential(home AgentCLIHome, homeEnv, key, baseURL, protocol, mo
 			wire["thinking"] = map[string]string{"type": "enabled"}
 			wire["output_config"] = map[string]string{"effort": effort}
 		case "openai-chat-completions":
-			wire["thinking"] = map[string]string{"type": "enabled"}
+			// Only the standard field: a strict OpenAI-compatible gateway
+			// (vLLM and friends) rejects a request carrying unknown siblings,
+			// and `thinking`/`reasoning` are not part of Chat Completions.
 			wire["reasoning_effort"] = effort
-			wire["reasoning"] = map[string]string{"effort": effort}
+			// BigModel's own gateway does accept the `thinking` switch on its
+			// Chat Completions surface, so keep the native toggle there.
+			if isZCodeBigModelEndpoint(baseURL) {
+				wire["thinking"] = map[string]string{"type": "enabled"}
+			}
 		case "openai-responses":
 			wire["reasoning"] = map[string]string{"effort": effort}
 		}
@@ -134,6 +158,117 @@ func applyZCodeCredential(home AgentCLIHome, homeEnv, key, baseURL, protocol, mo
 		"USERPROFILE":         homeEnv,
 	}
 	return append([]string{"sh", "-c", zcodeCleanupScript, "zcode"}, argv...), env, nil
+}
+
+// CleanupZCodeCredentialFiles removes ephemeral ZCode provider key files left
+// behind when a run terminates without executing its shell EXIT trap (for
+// example SIGKILL). It is safe to call for non-ZCode providers and for HOMEs
+// that have not created a key file. Every path component is validated beneath
+// the trusted workspace/root so a sandboxed CLI cannot turn cleanup into an
+// arbitrary host delete.
+func CleanupZCodeCredentialFiles(sandbox Sandbox, workspace string, command CommandSpec) error {
+	if command.Provider != AgentCLIZCode {
+		return nil
+	}
+	if strings.TrimSpace(workspace) == "" && sandbox != nil {
+		workspace = sandbox.Workspace()
+	}
+	workspace = strings.TrimSpace(workspace)
+	if workspace == "" {
+		return nil
+	}
+	workspace, err := filepath.Abs(workspace)
+	if err != nil {
+		return err
+	}
+	var homes []AgentCLIHome
+	if command.PrivateHome {
+		homes = append(homes, WorkspaceAgentCLIHome(workspace, PrivateHomeName(command)))
+	} else if home := command.environment["HOME"]; home != "" {
+		hostHome := home
+		if sandboxDriver(sandbox) == "docker" && strings.HasPrefix(filepath.ToSlash(hostHome), "/workspace/") {
+			hostHome = filepath.Join(workspace, filepath.FromSlash(strings.TrimPrefix(filepath.ToSlash(hostHome), "/workspace/")))
+		}
+		if rel, err := filepath.Rel(workspace, hostHome); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && filepath.IsLocal(rel) {
+			homes = append(homes, AgentCLIHome{Base: workspace, Rel: rel})
+		}
+	}
+	// Private HOME is always used by agent CLI invocations; also clean the
+	// command-selected HOME when it was logged in separately (Runner login).
+	if len(homes) == 0 {
+		name := PrivateHomeName(command)
+		if _, statErr := os.Lstat(filepath.Join(workspace, ".agentflow", "private-home", name)); statErr == nil {
+			homes = append(homes, WorkspaceAgentCLIHome(workspace, name))
+		}
+	}
+	var errs []error
+	for _, home := range homes {
+		if err := removeZCodeProviderKeyFiles(home); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) == 0 {
+		return nil
+	}
+	return fmt.Errorf("clean ZCode credential files: %w", joinErrors(errs))
+}
+
+func removeZCodeProviderKeyFiles(home AgentCLIHome) error {
+	// Do not create a missing HOME just to clean it.
+	info, err := os.Lstat(home.Path())
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("ZCode home is not a real directory: %s", home.Path())
+	}
+	root, err := openAgentCLIHome(home)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	dir, err := root.Open(zcodeProviderDir)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasPrefix(entry.Name(), "provider_config.") || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		if err := root.Remove(zcodeProviderDir + "/" + entry.Name()); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+func joinErrors(errs []error) error {
+	var out error
+	for _, err := range errs {
+		if err == nil {
+			continue
+		}
+		if out == nil {
+			out = err
+			continue
+		}
+		out = fmt.Errorf("%v; %w", out, err)
+	}
+	return out
 }
 
 // zcodeStream: `zcode --output-format stream-json` prints one session event

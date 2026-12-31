@@ -28,6 +28,7 @@ type Config struct {
 	PublicHost          string
 	PublicScheme        string
 	PublicURL           string
+	PlatformHost        string
 	FrameAncestors      string
 	MaxFiles            int
 	MaxCompressed       int64
@@ -61,15 +62,20 @@ func LoadConfig() Config {
 	if cfg.MaxExpanded < 1 || cfg.MaxExpanded > HardMaxExpanded {
 		cfg.MaxExpanded = DefaultMaxExpanded
 	}
-	if cfg.PublicScheme == "" {
-		cfg.PublicScheme = "https"
-	}
 	if cfg.FrameAncestors == "" {
 		cfg.FrameAncestors = "'self'"
 	}
 	if scheme, host, ok := SplitPublicURL(cfg.PublicURL); ok {
 		cfg.PublicScheme = scheme
 		cfg.PublicHost = host
+	}
+	for _, envKey := range []string{"AGENTFLOW_PUBLIC_URL", "AGENTFLOW_APP_DOMAIN", "APP_DOMAIN"} {
+		if raw := strings.TrimSpace(os.Getenv(envKey)); raw != "" {
+			if _, host, ok := SplitPublicURL(raw); ok {
+				cfg.PlatformHost = host
+				break
+			}
+		}
 	}
 	return cfg
 }

@@ -1,0 +1,38 @@
+# Compose override for an air-gapped installation that uses the pre-baked CLI
+# image (deploy/Dockerfile.intranet). Layer it on the published stack:
+#
+#   docker build -f deploy/Dockerfile.intranet \
+#     --build-arg BASE_IMAGE=registry.intra/tencent/loopforge:0.4.6 \
+#     --build-arg NPM_REGISTRY=https://registry.npmmirror.com \
+#     -t registry.intra/tencent/loopforge:0.4.6-intranet .
+#
+#   LOOPFORGE_IMAGE=registry.intra/tencent/loopforge:0.4.6-intranet \
+#   docker compose -f compose.yaml -f deploy/compose.intranet.example.yaml \
+#     --profile platform up -d
+#
+# The single image serves the platform and every sandbox, exactly like the
+# published stack; prepackaging only changes what is on PATH inside it.
+services:
+  platform:
+    image: ${LOOPFORGE_IMAGE:?set LOOPFORGE_IMAGE to the pre-baked intranet image}
+    environment:
+      # Sandboxes run the same image, so a pre-baked CLI is present everywhere.
+      AGENTFLOW_ISOLATED_IMAGE: ${LOOPFORGE_IMAGE}
+      # No egress: skip the daily upstream release check and the on-demand
+      # installer paths that expect npm or vendor hosts to answer.
+      LOOPFORGE_OFFLINE: "1"
+      LOOPFORGE_RELEASE_CHECK: "0"
+      # Claude Code sends experimental beta headers and tool-search requests
+      # that a self-hosted OpenAI-compatible gateway rejects. Point the CLI at
+      # the compatibility surface instead for any non-Anthropic Base URL.
+      AGENTFLOW_CLAUDE_COMPAT_DISABLE_BETAS: "1"
+      # Sandboxes get the Docker daemon's default resolver, which normally has no
+      # route to internal names. Declare the intranet mapping here (comma/space
+      # separated host:ip pairs; `host-gateway` is also accepted as the target)
+      # and it is applied to both `docker build` (RUN steps fetching mirrors) and
+      # `docker create`.
+      # AGENTFLOW_DOCKER_EXTRA_HOSTS: "git.intra.example:10.0.0.10,llm.intra.example:10.0.0.20"
+      # Internal DNS servers for sandboxes that must resolve intranet names
+      # dynamically instead of through a static hosts entry. Docker caps a
+      # container at three resolvers, so this list replaces the default set.
+      # AGENTFLOW_DOCKER_DNS: "10.0.0.53,10.0.0.54"

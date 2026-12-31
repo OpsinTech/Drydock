@@ -102,20 +102,31 @@ func decodeOptional(c *gin.Context, v any) bool {
 
 // ---------- 中间件（原 http 中间件的一一对应） ----------
 
+func isPreviewPath(path string) bool {
+	return strings.HasPrefix(path, "/preview/") || strings.HasPrefix(path, "/devpreview/")
+}
+
 func cors() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		origin := c.GetHeader("Origin")
 		if origin != "" {
-			u, err := url.Parse(origin)
-			if err != nil || !strings.EqualFold(u.Host, c.Request.Host) {
-				c.JSON(http.StatusForbidden, map[string]string{"error": "cross-origin request denied"})
-				c.Abort()
-				return
+			if origin == "null" && isPreviewPath(c.Request.URL.Path) {
+				c.Header("Vary", "Origin")
+				c.Header("Access-Control-Allow-Origin", "null")
+				c.Header("Access-Control-Allow-Headers", "Content-Type")
+				c.Header("Access-Control-Allow-Methods", "GET,PUT,POST,PATCH,DELETE,OPTIONS")
+			} else {
+				u, err := url.Parse(origin)
+				if err != nil || !strings.EqualFold(u.Host, c.Request.Host) {
+					c.JSON(http.StatusForbidden, map[string]string{"error": "cross-origin request denied"})
+					c.Abort()
+					return
+				}
+				c.Header("Vary", "Origin")
+				c.Header("Access-Control-Allow-Origin", origin)
+				c.Header("Access-Control-Allow-Headers", "Content-Type")
+				c.Header("Access-Control-Allow-Methods", "GET,PUT,POST,PATCH,DELETE,OPTIONS")
 			}
-			c.Header("Vary", "Origin")
-			c.Header("Access-Control-Allow-Origin", origin)
-			c.Header("Access-Control-Allow-Headers", "Content-Type")
-			c.Header("Access-Control-Allow-Methods", "GET,PUT,POST,PATCH,DELETE,OPTIONS")
 		}
 		if c.Request.Method == http.MethodOptions {
 			c.Writer.WriteHeader(204)
@@ -152,15 +163,17 @@ func securityHeaders() gin.HandlerFunc {
 			}
 			csp = "default-src 'self'; script-src " + scriptSrc + "; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; child-src 'self' blob:; frame-src 'self' blob:; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'"
 		}
-		c.Header("X-Frame-Options", frameOptions)
-		c.Header("Content-Security-Policy", csp)
-		if path == "/" || strings.HasSuffix(path, ".html") {
-			c.Header("Cache-Control", "no-store")
-		} else if strings.HasSuffix(path, ".js") || strings.HasSuffix(path, ".css") {
-			if c.Request.URL.RawQuery != "" {
-				c.Header("Cache-Control", "public, max-age=31536000, immutable")
-			} else {
-				c.Header("Cache-Control", "no-cache")
+		if !isPreviewPath(path) {
+			c.Header("X-Frame-Options", frameOptions)
+			c.Header("Content-Security-Policy", csp)
+			if path == "/" || strings.HasSuffix(path, ".html") {
+				c.Header("Cache-Control", "no-store")
+			} else if strings.HasSuffix(path, ".js") || strings.HasSuffix(path, ".css") {
+				if c.Request.URL.RawQuery != "" {
+					c.Header("Cache-Control", "public, max-age=31536000, immutable")
+				} else {
+					c.Header("Cache-Control", "no-cache")
+				}
 			}
 		}
 		c.Next()
@@ -234,7 +247,7 @@ func gzipMaybe() gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		if strings.Contains(c.Request.URL.Path, "/stream") || strings.HasPrefix(c.Request.URL.Path, "/api/otel/") || strings.Contains(c.GetHeader("Accept"), "text/event-stream") || knowledgeStreamPath(c.Request.URL.Path) {
+		if strings.Contains(c.Request.URL.Path, "/stream") || strings.HasPrefix(c.Request.URL.Path, "/api/otel/") || strings.HasPrefix(c.Request.URL.Path, "/preview/") || strings.HasPrefix(c.Request.URL.Path, "/devpreview/") || strings.Contains(c.GetHeader("Accept"), "text/event-stream") || knowledgeStreamPath(c.Request.URL.Path) {
 			c.Next()
 			return
 		}

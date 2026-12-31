@@ -660,3 +660,21 @@ func TestOpenAgentCLIHomeTrustsBase(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentCLIModelDeclaresReasoningExplicitEmptyOverridesDiscovered(t *testing.T) {
+	discovered := []string{"low", "high"}
+	empty := []string{}
+	explicit := []string{"medium"}
+	if agentCLIModelDeclaresReasoning([]domain.CLIModel{{ID: "m1", ReasoningEfforts: &empty, DiscoveredReasoningEfforts: &discovered}}, "m1") {
+		t.Fatal("explicit empty ReasoningEfforts must override discovered efforts")
+	}
+	if !agentCLIModelDeclaresReasoning([]domain.CLIModel{{ID: "m2", DiscoveredReasoningEfforts: &discovered}}, "m2") {
+		t.Fatal("discovered efforts without explicit override must declare reasoning")
+	}
+	if !agentCLIModelDeclaresReasoning([]domain.CLIModel{{ID: "m3", ReasoningEfforts: &explicit}}, "m3") {
+		t.Fatal("non-empty ReasoningEfforts must declare reasoning")
+	}
+	if agentCLIModelDeclaresReasoning([]domain.CLIModel{{ID: "m4"}}, "m4") {
+		t.Fatal("model without efforts must not declare reasoning")
+	}
+}

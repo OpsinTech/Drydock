@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -31,7 +32,7 @@ func ArchiveDir(workspace, sourcePath, indexFile string, limits Limits, dst io.W
 	if err != nil {
 		return Result{}, fmt.Errorf("resolve workspace: %w", err)
 	}
-	rel, err := SanitizeRelPath(sourcePath)
+	rel, err := SanitizeSourcePath(sourcePath)
 	if err != nil {
 		return Result{}, err
 	}
@@ -40,7 +41,11 @@ func ArchiveDir(workspace, sourcePath, indexFile string, limits Limits, dst io.W
 		return Result{}, err
 	}
 	root := workspace
+	skipWorkspaceMeta := rel == "."
 	for _, part := range strings.Split(rel, "/") {
+		if part == "." {
+			continue
+		}
 		root = filepath.Join(root, part)
 		info, err := os.Lstat(root)
 		if err != nil {
@@ -54,7 +59,13 @@ func ArchiveDir(workspace, sourcePath, indexFile string, limits Limits, dst io.W
 		}
 	}
 
-	entries, expanded, err := collectRegularFiles(workspace, root, limits)
+	rootFS, err := os.OpenRoot(root)
+	if err != nil {
+		return Result{}, fmt.Errorf("open preview root: %w", err)
+	}
+	defer rootFS.Close()
+
+	entries, expanded, err := collectRegularFiles(rootFS, limits, skipWorkspaceMeta)
 	if err != nil {
 		return Result{}, err
 	}
@@ -62,7 +73,7 @@ func ArchiveDir(workspace, sourcePath, indexFile string, limits Limits, dst io.W
 		return Result{}, fmt.Errorf("%w: %s", ErrMissingIndex, indexFile)
 	}
 
-	sum, compressed, err := writeTarZst(dst, entries, limits.MaxCompressed)
+	sum, compressed, err := writeTarZst(dst, rootFS, entries, limits.MaxCompressed)
 	if err != nil {
 		return Result{}, err
 	}
@@ -78,7 +89,7 @@ func ArchiveDir(workspace, sourcePath, indexFile string, limits Limits, dst io.W
 
 // writeTarZst streams entries as a tar.zst into dst and returns the hex SHA-256
 // and byte count of the compressed stream. maxCompressed > 0 caps that count.
-func writeTarZst(dst io.Writer, entries []fileEntry, maxCompressed int64) (string, int64, error) {
+func writeTarZst(dst io.Writer, rootFS *os.Root, entries []fileEntry, maxCompressed int64) (string, int64, error) {
 	hash := sha256.New()
 	counter := &countWriter{w: io.MultiWriter(dst, hash), limit: maxCompressed}
 	enc, err := zstd.NewWriter(counter, zstd.WithEncoderLevel(zstd.SpeedDefault))
@@ -87,7 +98,7 @@ func writeTarZst(dst io.Writer, entries []fileEntry, maxCompressed int64) (strin
 	}
 	tw := tar.NewWriter(enc)
 	for _, item := range entries {
-		if err := writeTarFile(tw, item); err != nil {
+		if err := writeTarFile(tw, rootFS, item); err != nil {
 			_ = tw.Close()
 			_ = enc.Close()
 			return "", 0, err
@@ -110,31 +121,33 @@ type fileEntry struct {
 	size int64
 }
 
-func collectRegularFiles(workspace, root string, limits Limits) ([]fileEntry, int64, error) {
+func collectRegularFiles(rootFS *os.Root, limits Limits, skipWorkspaceMeta bool) ([]fileEntry, int64, error) {
 	var (
 		entries  []fileEntry
 		expanded int64
 	)
-	err := filepath.WalkDir(root, func(abs string, d fs.DirEntry, walkErr error) error {
+	err := fs.WalkDir(rootFS.FS(), ".", func(rel string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		if err := rejectSpecial(abs, info); err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(root, abs)
-		if err != nil {
-			return err
+		if skipWorkspaceMeta && rel != "." && skipWorkspaceMetaEntry(d.Name(), d.IsDir()) {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
 		}
 		if rel == "." {
 			return nil
 		}
-		rel = filepath.ToSlash(rel)
+		rel = path.Clean(filepath.ToSlash(rel))
 		if _, err := SanitizeArchiveMember(rel); err != nil {
+			return err
+		}
+		info, err := rootFS.Lstat(rel)
+		if err != nil {
+			return err
+		}
+		if err := rejectSpecial(rel, info); err != nil {
 			return err
 		}
 		if info.IsDir() {
@@ -146,14 +159,11 @@ func collectRegularFiles(workspace, root string, limits Limits) ([]fileEntry, in
 		if err := checkTarFileCount(len(entries)+1, limits); err != nil {
 			return err
 		}
-		expanded += info.Size()
-		if err := checkExpandedSize(expanded, limits); err != nil {
+		expanded, err = addExpandedSize(expanded, info.Size(), limits)
+		if err != nil {
 			return err
 		}
-		if _, err := filepath.Rel(workspace, abs); err != nil {
-			return fmt.Errorf("%w: %s", ErrUnsafePath, rel)
-		}
-		entries = append(entries, fileEntry{abs: abs, name: rel, mode: info.Mode(), size: info.Size()})
+		entries = append(entries, fileEntry{name: rel, mode: info.Mode(), size: info.Size()})
 		return nil
 	})
 	if err != nil {
@@ -167,12 +177,61 @@ func containsIndex(entries []fileEntry, indexFile string) bool {
 	return slices.ContainsFunc(entries, func(item fileEntry) bool { return item.name == indexFile })
 }
 
-func writeTarFile(tw *tar.Writer, item fileEntry) error {
-	src, err := os.Open(item.abs)
+// workspaceMetaDirs and workspaceMetaFiles are workspace bookkeeping that must
+// never be published. They are only pruned when the archive root is the
+// workspace itself, because a nested site may legitimately contain them.
+var workspaceMetaDirs = map[string]bool{
+	".git":         true,
+	".svn":         true,
+	".hg":          true,
+	".agentflow":   true,
+	".vscode":      true,
+	".idea":        true,
+	"node_modules": true,
+	"vendor":       true,
+	"__pycache__":  true,
+	"venv":         true,
+	".venv":        true,
+	"target":       true,
+}
+
+var workspaceMetaFiles = map[string]bool{
+	".env":              true,
+	".gitignore":        true,
+	".gitmodules":       true,
+	".npmrc":            true,
+	".DS_Store":         true,
+	"thumbs.db":         true,
+	"package-lock.json": true,
+	"yarn.lock":         true,
+	"pnpm-lock.yaml":    true,
+	"go.sum":            true,
+}
+
+func skipWorkspaceMetaEntry(name string, isDir bool) bool {
+	lower := strings.ToLower(name)
+	if isDir {
+		return workspaceMetaDirs[lower] || strings.HasPrefix(name, ".")
+	}
+	return workspaceMetaFiles[lower] || strings.HasPrefix(name, ".")
+}
+
+func writeTarFile(tw *tar.Writer, rootFS *os.Root, item fileEntry) error {
+	src, err := rootFS.Open(filepath.FromSlash(item.name))
 	if err != nil {
 		return err
 	}
 	defer src.Close()
+	info, err := src.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%w: %s", ErrUnsupportedEntry, item.name)
+	}
+	if err := rejectSpecial(item.name, info); err != nil {
+		return err
+	}
 	mode := int64(0o644)
 	if item.mode&0o111 != 0 {
 		mode = 0o755
@@ -195,7 +254,7 @@ func writeTarFile(tw *tar.Writer, item fileEntry) error {
 			return err
 		}
 	}
-	n, err := io.Copy(tw, src)
+	n, err := io.Copy(tw, io.LimitReader(src, item.size+1))
 	if err != nil {
 		return err
 	}
@@ -246,17 +305,20 @@ func InspectTarZst(src io.Reader, indexFile string, limits Limits) (Result, erro
 	hash := sha256.New()
 	counter := &countWriter{w: hash, limit: limits.MaxCompressed}
 	tee := io.TeeReader(src, counter)
-	dec, err := zstd.NewReader(tee)
+	dec, err := newPreviewZstdDecoder(tee)
 	if err != nil {
 		return Result{}, fmt.Errorf("zstd decoder: %w", err)
 	}
 	defer dec.Close()
-	tr := tar.NewReader(dec)
+	limited := io.LimitReader(dec, tarDecompressLimit(limits))
+	tr := tar.NewReader(limited)
 	var (
+		headers  int
 		files    int
 		expanded int64
 		found    bool
 	)
+	seen := map[string]bool{}
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -264,6 +326,13 @@ func InspectTarZst(src io.Reader, indexFile string, limits Limits) (Result, erro
 		}
 		if err != nil {
 			return Result{}, fmt.Errorf("read preview tar: %w", err)
+		}
+		headers++
+		if headers > tarHeaderLimit(limits) {
+			return Result{}, fmt.Errorf("%w: too many tar headers", ErrLimitExceeded)
+		}
+		if hdr.Size < 0 {
+			return Result{}, fmt.Errorf("%w: negative size %s", ErrUnsupportedEntry, hdr.Name)
 		}
 		name, skip, err := tarRegularMember(hdr)
 		if err != nil {
@@ -275,14 +344,18 @@ func InspectTarZst(src io.Reader, indexFile string, limits Limits) (Result, erro
 		if hdr.Linkname != "" {
 			return Result{}, fmt.Errorf("%w: link %s", ErrUnsupportedEntry, name)
 		}
+		if seen[name] {
+			return Result{}, fmt.Errorf("duplicate preview file %q", name)
+		}
 		files++
 		if err := checkTarFileCount(files, limits); err != nil {
 			return Result{}, err
 		}
-		expanded += hdr.Size
-		if err := checkExpandedSize(expanded, limits); err != nil {
+		expanded, err = addExpandedSize(expanded, hdr.Size, limits)
+		if err != nil {
 			return Result{}, err
 		}
+		seen[name] = true
 		copied, err := io.Copy(io.Discard, io.LimitReader(tr, hdr.Size+1))
 		if err != nil {
 			return Result{}, err
@@ -294,7 +367,7 @@ func InspectTarZst(src io.Reader, indexFile string, limits Limits) (Result, erro
 			found = true
 		}
 	}
-	if _, err := io.Copy(io.Discard, dec); err != nil && !errors.Is(err, io.EOF) {
+	if _, err := io.Copy(io.Discard, limited); err != nil && !errors.Is(err, io.EOF) {
 		return Result{}, err
 	}
 	if !found {
@@ -323,13 +396,15 @@ func ExtractTarZst(src io.Reader, dest string, limits Limits) error {
 		return err
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
-	dec, err := zstd.NewReader(src)
+	dec, err := newPreviewZstdDecoder(src)
 	if err != nil {
 		return err
 	}
 	defer dec.Close()
-	tr := tar.NewReader(dec)
+	limited := io.LimitReader(dec, tarDecompressLimit(limits))
+	tr := tar.NewReader(limited)
 	var (
+		headers  int
 		files    int
 		expanded int64
 	)
@@ -340,6 +415,13 @@ func ExtractTarZst(src io.Reader, dest string, limits Limits) error {
 		}
 		if err != nil {
 			return err
+		}
+		headers++
+		if headers > tarHeaderLimit(limits) {
+			return fmt.Errorf("%w: too many tar headers", ErrLimitExceeded)
+		}
+		if hdr.Size < 0 {
+			return fmt.Errorf("%w: negative size %s", ErrUnsupportedEntry, hdr.Name)
 		}
 		name, skip, err := tarRegularMember(hdr)
 		if err != nil {
@@ -352,8 +434,8 @@ func ExtractTarZst(src io.Reader, dest string, limits Limits) error {
 		if err := checkTarFileCount(files, limits); err != nil {
 			return err
 		}
-		expanded += hdr.Size
-		if err := checkExpandedSize(expanded, limits); err != nil {
+		expanded, err = addExpandedSize(expanded, hdr.Size, limits)
+		if err != nil {
 			return err
 		}
 		if err := extractTarMember(tr, tmp, name, hdr.Size); err != nil {
@@ -429,6 +511,47 @@ func checkExpandedSize(expanded int64, limits Limits) error {
 	return nil
 }
 
+func newPreviewZstdDecoder(r io.Reader) (*zstd.Decoder, error) {
+	return zstd.NewReader(r, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxWindow(8<<20), zstd.WithDecoderMaxMemory(64<<20))
+}
+
+func tarHeaderLimit(limits Limits) int {
+	base := limits.MaxFiles
+	if base <= 0 {
+		base = DefaultMaxFiles
+	}
+	return max(base*4, 4096)
+}
+
+func tarDecompressLimit(limits Limits) int64 {
+	maxExpanded := limits.MaxExpanded
+	if maxExpanded <= 0 {
+		maxExpanded = HardMaxExpanded
+	}
+	maxFiles := limits.MaxFiles
+	if maxFiles <= 0 {
+		maxFiles = HardMaxFiles
+	}
+	overhead := int64(maxFiles)*4096 + (1 << 20)
+	if overhead < 0 || maxExpanded > math.MaxInt64-overhead {
+		return math.MaxInt64
+	}
+	return maxExpanded + overhead
+}
+
+func addExpandedSize(expanded, size int64, limits Limits) (int64, error) {
+	if size < 0 {
+		return 0, fmt.Errorf("%w: negative size", ErrUnsupportedEntry)
+	}
+	if limits.MaxExpanded > 0 && size > limits.MaxExpanded-expanded {
+		return 0, fmt.Errorf("%w: expanded size", ErrLimitExceeded)
+	}
+	if size > math.MaxInt64-expanded {
+		return 0, fmt.Errorf("%w: expanded size", ErrLimitExceeded)
+	}
+	return expanded + size, nil
+}
+
 // ReadTarZstMember extracts one regular file from a compressed archive into
 // memory. The rest of the tree is never written to disk.
 func ReadTarZstMember(src io.Reader, name string, limits Limits) ([]byte, error) {
@@ -436,13 +559,17 @@ func ReadTarZstMember(src io.Reader, name string, limits Limits) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
-	dec, err := zstd.NewReader(src)
+	dec, err := newPreviewZstdDecoder(src)
 	if err != nil {
 		return nil, err
 	}
 	defer dec.Close()
-	tr := tar.NewReader(dec)
-	var files int
+	limited := io.LimitReader(dec, tarDecompressLimit(limits))
+	tr := tar.NewReader(limited)
+	var (
+		headers int
+		files   int
+	)
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -450,6 +577,13 @@ func ReadTarZstMember(src io.Reader, name string, limits Limits) ([]byte, error)
 		}
 		if err != nil {
 			return nil, err
+		}
+		headers++
+		if headers > tarHeaderLimit(limits) {
+			return nil, fmt.Errorf("%w: too many tar headers", ErrLimitExceeded)
+		}
+		if hdr.Size < 0 {
+			return nil, fmt.Errorf("%w: negative size %s", ErrUnsupportedEntry, hdr.Name)
 		}
 		member, skip, err := tarRegularMember(hdr)
 		if err != nil {
@@ -492,13 +626,17 @@ func UsesHistoryAPI(src io.Reader, limits Limits) (bool, error) {
 }
 
 func usesHistoryAPI(src io.Reader, limits Limits, site string) (bool, error) {
-	dec, err := zstd.NewReader(src)
+	dec, err := newPreviewZstdDecoder(src)
 	if err != nil {
 		return false, err
 	}
 	defer dec.Close()
-	tr := tar.NewReader(dec)
-	var files int
+	limited := io.LimitReader(dec, tarDecompressLimit(limits))
+	tr := tar.NewReader(limited)
+	var (
+		headers int
+		files   int
+	)
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -506,6 +644,13 @@ func usesHistoryAPI(src io.Reader, limits Limits, site string) (bool, error) {
 		}
 		if err != nil {
 			return false, err
+		}
+		headers++
+		if headers > tarHeaderLimit(limits) {
+			return false, fmt.Errorf("%w: too many tar headers", ErrLimitExceeded)
+		}
+		if hdr.Size < 0 {
+			return false, fmt.Errorf("%w: negative size %s", ErrUnsupportedEntry, hdr.Name)
 		}
 		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
 			continue

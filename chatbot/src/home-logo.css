@@ -1,9 +1,9 @@
 /* The introduction shares the wordmark's tempo; only its ink and light move. */
 .home-logo {
-  --home-logo-cyan: #008dcc;
-  --home-logo-blue: #526ce8;
-  --home-logo-violet: #8a4ed9;
-  --home-logo-highlight: #a8efff;
+  --home-logo-cyan: #38bdf8;
+  --home-logo-blue: #1677ff;
+  --home-logo-violet: #4096ff;
+  --home-logo-highlight: #d6ecff;
   --home-logo-head-core: #fff;
   --home-logo-ripple-opacity: .28;
   display: block;
@@ -19,10 +19,10 @@
   pointer-events: none;
 }
 [data-theme="dark"] .home-logo {
-  --home-logo-cyan: #5bd9ff;
-  --home-logo-blue: #94a5ff;
-  --home-logo-violet: #c29aff;
-  --home-logo-highlight: #f0fbff;
+  --home-logo-cyan: #38bdf8;
+  --home-logo-blue: #529bff;
+  --home-logo-violet: #73b0ff;
+  --home-logo-highlight: #eaf4ff;
   --home-logo-ripple-opacity: .32;
 }
 .home-logo > .home-logo-glyph {
@@ -31,85 +31,120 @@
   height: 100%;
   overflow: visible;
 }
+
+/* Badge pops in, then its glass sheen sweeps down from the top-left. */
+.home-logo-badge {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: home-logo-badge-in calc(620ms * var(--home-intro-tempo, .45)) cubic-bezier(.16, 1, .3, 1) both;
+}
+.home-logo-sheen {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: home-logo-sheen-in calc(900ms * var(--home-intro-tempo, .45)) calc(200ms * var(--home-intro-tempo, .45)) ease-out both;
+}
+
+/* The D mark draws itself once the badge has landed. */
 .home-logo-stroke,
+.home-logo-shadow,
 .home-logo-aura {
   stroke-dasharray: 1;
   stroke-dashoffset: 0;
-  animation:
-    home-logo-ring-draw calc(1000ms * var(--home-intro-tempo, .45)) linear both,
-    home-logo-ring-to-mark calc(500ms * var(--home-intro-tempo, .45)) calc(1000ms * var(--home-intro-tempo, .45)) cubic-bezier(.4, 0, .2, 1) both;
+  animation: home-logo-g-draw calc(1150ms * var(--home-intro-tempo, .45)) calc(180ms * var(--home-intro-tempo, .45)) cubic-bezier(.35, 0, .2, 1) both;
 }
+.home-logo-shadow { opacity: .8; }
 .home-logo-aura {
-  opacity: .08;
+  opacity: .14;
   animation:
-    home-logo-ring-draw calc(1000ms * var(--home-intro-tempo, .45)) linear both,
-    home-logo-ring-to-mark calc(500ms * var(--home-intro-tempo, .45)) calc(1000ms * var(--home-intro-tempo, .45)) cubic-bezier(.4, 0, .2, 1) both,
-    home-logo-aura-settle calc(1800ms * var(--home-intro-tempo, .45)) ease both;
+    home-logo-g-draw calc(1150ms * var(--home-intro-tempo, .45)) calc(180ms * var(--home-intro-tempo, .45)) cubic-bezier(.35, 0, .2, 1) both,
+    home-logo-aura-settle calc(1600ms * var(--home-intro-tempo, .45)) ease both;
 }
+
+/* A single highlight runs the same path as the drawn stroke. */
 .home-logo-tracer {
   opacity: 0;
-  stroke-dasharray: .085 2;
-  stroke-dashoffset: -.915;
-  animation: home-logo-trace calc(1000ms * var(--home-intro-tempo, .45)) linear both;
+  stroke-dasharray: .16 2;
+  stroke-dashoffset: -.84;
+  animation: home-logo-trace calc(1150ms * var(--home-intro-tempo, .45)) calc(180ms * var(--home-intro-tempo, .45)) cubic-bezier(.35, 0, .2, 1) both;
 }
 .home-logo-head {
   opacity: 0;
   offset-distance: 100%;
   offset-rotate: 0deg;
-  animation: home-logo-head calc(1000ms * var(--home-intro-tempo, .45)) linear both;
+  animation: home-logo-head calc(1150ms * var(--home-intro-tempo, .45)) calc(180ms * var(--home-intro-tempo, .45)) cubic-bezier(.35, 0, .2, 1) both;
+}
+
+/* The AI spark lands last, then the badge releases two soft rings. */
+.home-logo-spark {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: home-logo-spark-pop calc(680ms * var(--home-intro-tempo, .45)) calc(1050ms * var(--home-intro-tempo, .45)) cubic-bezier(.16, 1, .3, 1) both;
 }
 .home-logo-ring {
-  stroke-width: 1.1;
+  fill: none;
+  stroke-width: 1;
   opacity: 0;
   transform-box: fill-box;
   transform-origin: center;
-  animation: home-logo-ripple calc(900ms * var(--home-intro-tempo, .45)) calc(2850ms * var(--home-intro-tempo, .45)) ease-out both;
+  animation: home-logo-ripple calc(950ms * var(--home-intro-tempo, .45)) calc(1500ms * var(--home-intro-tempo, .45)) ease-out both;
 }
 .home-logo-ring-second {
-  animation-delay: calc(3050ms * var(--home-intro-tempo, .45));
+  animation-delay: calc(1720ms * var(--home-intro-tempo, .45));
 }
-@keyframes home-logo-ring-draw {
+
+@keyframes home-logo-badge-in {
+  from { opacity: 0; transform: scale(.86); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes home-logo-sheen-in {
+  from { opacity: 0; transform: translate(-4px, -3px); }
+  to { opacity: 1; transform: translate(0, 0); }
+}
+@keyframes home-logo-g-draw {
   from { stroke-dashoffset: 1; }
   to { stroke-dashoffset: 0; }
 }
-@keyframes home-logo-ring-to-mark {
-  from {
-    d: path("M24 56 C24 38.327 38.327 24 56 24 C73.673 24 88 38.327 88 56 C88 73.673 73.673 88 56 88 C38.327 88 24 73.673 24 56 C24 56 24 56 24 56 C24 56 24 56 24 56 C24 56 24 56 24 56 C24 56 24 56 24 56");
-  }
-  to {
-    d: path("M53 72 C53 59 63 52.5 73 52.5 C83 52.5 93 59 93 72 C93 85 83 91.5 73 91.5 C63 91.5 53 85 53 72 C53 66.667 53 61.333 53 56 C53 50.667 53 45.333 53 40 C53 27 44.5 20.5 36 20.5 C27.5 20.5 19 27 19 40");
-  }
-}
 @keyframes home-logo-aura-settle {
-  0% { opacity: .08; }
+  0% { opacity: .45; }
   45% { opacity: .3; }
-  65% { opacity: .42; }
-  100% { opacity: .08; }
+  100% { opacity: .14; }
 }
 @keyframes home-logo-trace {
-  0% { stroke-dashoffset: 1; opacity: 0; }
-  7% { opacity: .95; }
-  88% { opacity: .9; }
-  100% { stroke-dashoffset: -.915; opacity: 0; }
+  0% { stroke-dashoffset: .16; opacity: 0; }
+  10% { opacity: .95; }
+  82% { opacity: .9; }
+  100% { stroke-dashoffset: -.84; opacity: 0; }
 }
 @keyframes home-logo-head {
   0% { offset-distance: 0%; opacity: 0; }
-  5% { opacity: 1; }
-  94% { opacity: 1; }
+  8% { opacity: 1; }
+  92% { opacity: 1; }
   100% { offset-distance: 100%; opacity: 0; }
 }
+@keyframes home-logo-spark-pop {
+  0% { opacity: 0; transform: scale(0) rotate(-45deg); }
+  65% { opacity: 1; transform: scale(1.22) rotate(6deg); }
+  100% { opacity: 1; transform: scale(1) rotate(0deg); }
+}
 @keyframes home-logo-ripple {
-  0% { opacity: 0; transform: scale(.8); }
+  0% { opacity: 0; transform: scale(.92); }
   18% { opacity: var(--home-logo-ripple-opacity); }
-  100% { opacity: 0; transform: scale(1.9); }
+  100% { opacity: 0; transform: scale(1.42); }
 }
 @media (max-width: 560px), (max-height: 760px) {
   .home-logo { width: 52px; height: 52px; }
 }
 @media (prefers-reduced-motion: reduce) {
+  .home-logo .home-logo-badge,
+  .home-logo .home-logo-sheen,
   .home-logo .home-logo-stroke,
+  .home-logo .home-logo-shadow,
   .home-logo .home-logo-aura,
   .home-logo .home-logo-tracer,
   .home-logo .home-logo-head,
+  .home-logo .home-logo-spark,
   .home-logo .home-logo-ring { animation: none; }
+  .home-logo .home-logo-tracer,
+  .home-logo .home-logo-head,
+  .home-logo .home-logo-ring { opacity: 0; }
 }

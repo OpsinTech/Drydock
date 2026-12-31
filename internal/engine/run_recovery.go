@@ -23,13 +23,20 @@ func (e *Engine) ownsRun(r domain.Run) bool {
 // alive the run stays there: an in-flight node may hold changes that are not
 // on the remote work branch yet. See workspaceBlocked for when the bind may
 // be taken over.
+func (e *Engine) ownsWorkspaceHost(host string) bool {
+	e.mu.Lock()
+	localHost, role := e.workspaceHost, e.controlRole
+	e.mu.Unlock()
+	return role != "api" && localHost != "" && host == localHost
+}
+
 func (e *Engine) foreignWorkspaceBind(r domain.Run) bool {
 	host, root := e.workspaceBind(r)
 	boundRoot := strings.TrimSpace(root)
 	if boundRoot == "" {
 		return false
 	}
-	return boundRoot != e.sandboxes.Root() || host != e.workspaceHost
+	return boundRoot != e.sandboxes.Root() || !e.ownsWorkspaceHost(host)
 }
 
 // workspaceBlocked reports whether a foreign bind must still be honoured: the
@@ -41,7 +48,7 @@ func (e *Engine) workspaceBlocked(r domain.Run) bool {
 		return false
 	}
 	host, _ := e.workspaceBind(r)
-	if host == e.workspaceHost || e.repo.WorkspaceHostAlive(host) {
+	if e.ownsWorkspaceHost(host) || e.repo.WorkspaceHostAlive(host) {
 		return true
 	}
 	return e.defaultExecutionRunner(r) != "" && (r.WorkspaceCleanedAt.IsZero() || !e.hasSavedWorkspaceCheckpoint(r.ID))

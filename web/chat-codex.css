@@ -209,8 +209,7 @@ body.chat-next-active .platform-rail{display:flex!important}
   body.sidebar-open .platform-sidebar .nav.nav-child{padding:0 10px 0 44px!important;margin:0!important}
 }
 body.chat-next-active .platform-sidebar{display:none!important}
-body.chat-next-active .topbar{display:none!important}
-body.chat-next-active .shell-main{display:flex;flex-direction:column;width:auto!important;margin-left:0!important;min-width:0;min-height:0;height:100%!important;overflow:hidden}
+body.chat-next-active .shell-main{display:flex;flex-direction:column;grid-row:2;width:auto!important;margin-left:0!important;min-width:0;min-height:0;height:100%!important;overflow:hidden}
 body.chat-next-active .shell-main>main{flex:1;min-height:0;overflow:hidden;scrollbar-gutter:auto;display:flex;flex-direction:column}
 body.chat-next-active #collaborationView.page-view.active{display:flex;flex-direction:column;flex:1;min-height:0;height:auto;padding:0;overflow:hidden}
 body.chat-next-active #collaborationView>.collaboration-shell{display:none!important}
@@ -274,7 +273,7 @@ body.chat-next-active .chat-next-host{display:flex;flex:1;flex-direction:column;
 #collaborationView .ai-slide-text{margin:0 0 10px;font-size:16px;line-height:1.45;color:#1f2937}
 #collaborationView .ai-slide ul,#collaborationView .ai-slide ol{margin:0;padding:0;list-style:none}
 #collaborationView .ai-slide li{position:relative;margin:0 0 8px;padding-left:18px;font-size:16px;line-height:1.45;color:#1f2937}
-#collaborationView .ai-slide li::before{content:"";position:absolute;left:0;top:.55em;width:7px;height:7px;border-radius:50%;background:#2563eb}
+#collaborationView .ai-slide li::before{content:"";position:absolute;left:0;top:.55em;width:7px;height:7px;border-radius:50%;background:var(--hui-accent, #1677ff)}
 #collaborationView .ai-slide ol{counter-reset:slide-item}
 #collaborationView .ai-slide ol li{counter-increment:slide-item;padding-left:28px}
 #collaborationView .ai-slide ol li::before{content:counter(slide-item);top:0;width:auto;height:auto;border-radius:0;background:none;color:#1d4ed8;font-weight:700;font-size:15px}

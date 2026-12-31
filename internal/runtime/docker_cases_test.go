@@ -241,7 +241,7 @@ printf '%s\n' "$*" >> "$log"
 case "$*" in
   "inspect --type container --format "*" box")
     if [ "${CVR_DOCKER_REUSE:-0}" = "1" ]; then
-      printf '{"mounts":[{"Destination":"/workspace","Source":"%s"}],"privileged":true,"cgroupnsMode":"%s"}\n' "$CVR_DOCKER_WORKSPACE" "${CVR_DOCKER_CGROUPNS:-}"
+      printf '{"mounts":[{"Destination":"/workspace","Source":"%s"}],"privileged":true,"cgroupnsMode":"%s","networkMode":"default","readonlyRootfs":true}\n' "$CVR_DOCKER_WORKSPACE" "${CVR_DOCKER_CGROUPNS:-}"
       exit 0
     fi
     echo 'Error: No such container' >&2; exit 1 ;;
@@ -445,7 +445,7 @@ func TestDockerArgumentAndErrorBranches(t *testing.T) {
 	if !IsSandboxInterrupt(context.Canceled) || IsSandboxInterrupt(nil) {
 		t.Fatal("interrupt classification")
 	}
-	if !IsCwdMountFailure(cvRErrorsJoin(os.ErrInvalid, "exit status 126")) || isDockerCwdUnsafe("", nil) {
+	if IsCwdMountFailure(cvRErrorsJoin(os.ErrInvalid, "exit status 126")) || !IsCwdMountFailure(cvRErrorsJoin(os.ErrInvalid, "cwd outside mount namespace")) || isDockerCwdUnsafe("", nil) {
 		t.Fatal("cwd classification")
 	}
 	line := "Error response from daemon: No such container: box"

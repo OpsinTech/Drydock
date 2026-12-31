@@ -91,10 +91,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ext := strings.ToLower(path.Ext(name))
 	modified := preview.UpdatedAt
-	backend := session.BackendURL
-	if configured, ok := preview.SiteBackends[site]; site != "" && ok {
-		backend = configured
-	}
+	backend := sessionBackend(session, preview, site)
 	if multi && name == preview.EntryFile {
 		body = rewriteRepositoryPicker(body, prefix, entry)
 		// The picker can change when the platform updates, independent of the archive timestamp.
@@ -110,7 +107,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	} else if ext == ".js" || ext == ".mjs" || ext == ".cjs" {
 		body = []byte(rewriteJSRootURLs(string(body), prefix))
 	}
-	s.writePreviewHeaders(w, name, backend)
+	s.writePreviewHeaders(w, r, name, backend)
 	http.ServeContent(w, r, name, modified, bytes.NewReader(body))
 }
 
@@ -136,6 +133,15 @@ func (s *Service) StrayNavigationTarget(r *http.Request) (string, bool) {
 		// Browsers only send fetch metadata over HTTPS; plain-HTTP
 		// deployments fall back to comparing hosts.
 		if !strings.EqualFold(ref.Host, r.Host) && !strings.EqualFold(ref.Host, s.cfg.PublicHost) {
+			return "", false
+		}
+	case "cross-site":
+		// Sandboxed preview docs without allow-same-origin have an opaque
+		// origin, so navigations arrive with Sec-Fetch-Site: cross-site and
+		// Origin "" or "null". Trust the same-host preview Referer only in
+		// that case; explicit cross-site Origins stay rejected.
+		origin := r.Header.Get("Origin")
+		if (!strings.EqualFold(ref.Host, r.Host) && !strings.EqualFold(ref.Host, s.cfg.PublicHost)) || (origin != "" && origin != "null") {
 			return "", false
 		}
 	default:
@@ -246,7 +252,7 @@ func (s *Service) readMember(ctx context.Context, preview domain.RunPreview, nam
 	return body, err
 }
 
-func (s *Service) writePreviewHeaders(w http.ResponseWriter, name, backend string) {
+func (s *Service) writePreviewHeaders(w http.ResponseWriter, r *http.Request, name, backend string) {
 	ext := strings.ToLower(path.Ext(name))
 	ctype := mime.TypeByExtension(ext)
 	if ctype == "" {
@@ -256,14 +262,49 @@ func (s *Service) writePreviewHeaders(w http.ResponseWriter, name, backend strin
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "same-origin")
 	w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), clipboard-read=(), clipboard-write=()")
-	w.Header().Set("Content-Security-Policy", s.previewCSP(backend))
+	w.Header().Set("Content-Security-Policy", s.previewCSP(r, backend))
 	w.Header().Set("Cache-Control", "no-cache")
 	if ext != ".html" && ext != ".htm" && strings.Contains(name, ".") {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	}
 }
 
-func (s *Service) previewCSP(backend string) string {
+// isIsolatedOrigin reports whether the preview is served from an explicitly
+// configured preview host distinct from the platform host. Only isolated
+// origins may be granted allow-same-origin without allowing untrusted preview
+// HTML to script the platform origin. Request headers like Referer and
+// Sec-Fetch-Site are not trusted here: new tabs, bookmarks, and bots may send
+// no Referer or Sec-Fetch-Site: none.
+func (s *Service) isIsolatedOrigin(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	publicHost := strings.TrimSpace(s.cfg.PublicHost)
+	platformHost := strings.TrimSpace(s.cfg.PlatformHost)
+	if publicHost == "" || platformHost == "" {
+		return false
+	}
+	if strings.EqualFold(publicHost, platformHost) {
+		return false
+	}
+	return strings.EqualFold(r.Host, publicHost)
+}
+
+// sessionBackend resolves the backend URL a preview document should target.
+// Site-specific overrides win (an explicit empty override disables the
+// backend for that site); otherwise the session backend applies, falling back
+// to the run preview's persisted backend when the session carries none.
+func sessionBackend(session domain.PreviewSession, preview domain.RunPreview, site string) string {
+	if configured, ok := preview.SiteBackends[site]; site != "" && ok {
+		return configured
+	}
+	if strings.TrimSpace(session.BackendURL) != "" {
+		return session.BackendURL
+	}
+	return preview.BackendURL
+}
+
+func (s *Service) previewCSP(r *http.Request, backend string) string {
 	ancestors := strings.TrimSpace(s.cfg.FrameAncestors)
 	if ancestors == "" {
 		ancestors = "'self'"
@@ -271,10 +312,20 @@ func (s *Service) previewCSP(backend string) string {
 		ancestors = "'self' " + ancestors
 	}
 	connect := "'none'"
-	if origin := backendOrigin(backend); origin != "" {
-		connect = "'self' " + origin
+	formAction := "'none'"
+	sandbox := "sandbox allow-scripts allow-forms allow-modals allow-downloads"
+	if s.isIsolatedOrigin(r) {
+		sandbox += " allow-same-origin"
+		formAction = "'self'"
+		if origin := backendOrigin(backend); origin != "" {
+			connect = "'self' " + origin
+		} else {
+			connect = "'self'"
+		}
+	} else if origin := backendOrigin(backend); origin != "" {
+		connect = origin
 	}
-	return "sandbox allow-scripts allow-forms allow-modals allow-downloads allow-same-origin; frame-ancestors " + ancestors + "; base-uri 'self'; connect-src " + connect + "; form-action 'self'"
+	return sandbox + "; frame-ancestors " + ancestors + "; base-uri 'self'; connect-src " + connect + "; form-action " + formAction + "; frame-src 'none'; object-src 'none'"
 }
 
 func backendOrigin(raw string) string {
@@ -305,7 +356,7 @@ func rewritePreviewHTML(body []byte, prefix, backend string, routed bool) []byte
 }
 
 func injectBaseTag(doc, prefix string) string {
-	if strings.Contains(strings.ToLower(doc), "<base") {
+	if indexASCIICaseInsensitive(doc, "<base") >= 0 {
 		return doc
 	}
 	href := prefix
@@ -322,16 +373,51 @@ func injectBaseTag(doc, prefix string) string {
 	return tag + doc
 }
 
+// indexASCIICaseInsensitive returns the byte offset of needle in s using ASCII
+// case-insensitive matching, or -1. Unlike strings.ToLower, it never changes
+// the byte length of non-ASCII characters such as U+0130 or U+212A.
+func indexASCIICaseInsensitive(s, needle string) int {
+	if needle == "" {
+		return 0
+	}
+	n := len(needle)
+	if n > len(s) {
+		return -1
+	}
+	limit := len(s) - n
+	for i := 0; i <= limit; i++ {
+		if asciiEqualFold(s[i:i+n], needle) {
+			return i
+		}
+	}
+	return -1
+}
+
+func asciiEqualFold(a, b string) bool {
+	for i := 0; i < len(a); i++ {
+		ca, cb := a[i], b[i]
+		if ca >= 'A' && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if cb >= 'A' && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
+			return false
+		}
+	}
+	return true
+}
+
 // insertAfterHeadOpen places tag right after the first <head> or <head ...>
-// opening tag (case-insensitive). It reports false when there is none.
+// opening tag (ASCII case-insensitive). It reports false when there is none.
 func insertAfterHeadOpen(html, tag string) (string, bool) {
-	lower := strings.ToLower(html)
-	if i := strings.Index(lower, "<head>"); i >= 0 {
+	if i := indexASCIICaseInsensitive(html, "<head>"); i >= 0 {
 		at := i + len("<head>")
 		return html[:at] + tag + html[at:], true
 	}
-	if i := strings.Index(lower, "<head "); i >= 0 {
-		if end := strings.Index(html[i:], ">"); end >= 0 {
+	if i := indexASCIICaseInsensitive(html, "<head "); i >= 0 {
+		if end := strings.IndexByte(html[i:], '>'); end >= 0 {
 			at := i + end + 1
 			return html[:at] + tag + html[at:], true
 		}
@@ -340,9 +426,9 @@ func insertAfterHeadOpen(html, tag string) (string, bool) {
 }
 
 // insertBeforeHeadClose places tag right before the first </head>
-// (case-insensitive). It reports false when there is none.
+// (ASCII case-insensitive). It reports false when there is none.
 func insertBeforeHeadClose(html, tag string) (string, bool) {
-	if i := strings.Index(strings.ToLower(html), "</head>"); i >= 0 {
+	if i := indexASCIICaseInsensitive(html, "</head>"); i >= 0 {
 		return html[:i] + tag + html[i:], true
 	}
 	return html, false
@@ -434,7 +520,17 @@ func rewriteRootRelativeRefs(html, prefix string) string {
 	})
 }
 
+func hasPreviewPathPrefix(ref, prefix string) bool {
+	if prefix == "" {
+		return true
+	}
+	return ref == prefix || strings.HasPrefix(ref, prefix+"/")
+}
+
 func rewriteCSSURLs(s, prefix string) string {
+	if prefix == "" || len(s) > maxRewrittenHTML {
+		return s
+	}
 	var b strings.Builder
 	i := 0
 	for {
@@ -455,7 +551,7 @@ func rewriteCSSURLs(s, prefix string) string {
 			k++
 		}
 		if k < len(s) && s[k] == '/' && (k+1 >= len(s) || s[k+1] != '/') {
-			if !strings.HasPrefix(s[k:], prefix) {
+			if !hasPreviewPathPrefix(s[k:], prefix) {
 				b.WriteString(prefix)
 			}
 		}

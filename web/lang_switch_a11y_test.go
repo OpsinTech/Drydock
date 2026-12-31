@@ -17,7 +17,7 @@ func TestLanguageSwitchOptionsAreRadios(t *testing.T) {
 		}
 		return ""
 	}
-	for path, want := range map[string][]string{"index.html": {"langToggle"}, "login.html": {"loginLang"}} {
+	for path, want := range map[string][]string{"login.html": {"loginLang"}} {
 		doc, err := html.Parse(strings.NewReader(readThemeSource(t, path)))
 		if err != nil {
 			t.Fatal(err)
@@ -56,6 +56,15 @@ func TestLanguageSwitchOptionsAreRadios(t *testing.T) {
 		slices.Sort(groups)
 		if !slices.Equal(groups, want) {
 			t.Errorf("%s language switches = %v; want %v", path, groups, want)
+		}
+	}
+
+	// The workbench moved its language switch into the bottom-left avatar popover.
+	// index.html no longer carries a topbar #langToggle, so guard the new home instead.
+	workbench := readThemeSource(t, "app/workbench.js")
+	for _, want := range []string{"langSegmentHTML", `role="radiogroup"`, `data-upp-lang="zh"`, `data-upp-lang="en"`} {
+		if !strings.Contains(workbench, want) {
+			t.Errorf("app/workbench.js language switcher is missing %q", want)
 		}
 	}
 }

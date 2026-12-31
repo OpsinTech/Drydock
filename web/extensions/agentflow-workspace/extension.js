@@ -87,6 +87,21 @@ function workspaceRepoName(name) {
   return key;
 }
 
+function workspaceRepoPath(body, fallback) {
+  for (const value of [body?.path, body?.file?.path, body?.entry?.path]) {
+    const path = String(value || '').trim();
+    if (path) return path;
+  }
+  return String(fallback || '');
+}
+
+function parentPaths(path) {
+  const parts = String(path || '').split('/').filter(Boolean);
+  const parents = [];
+  for (let index = 1; index < parts.length; index++) parents.push(parts.slice(0, index).join('/'));
+  return parents;
+}
+
 function changeRepositoryName(change) {
   return workspaceRepoName(change && change.repository);
 }
@@ -121,10 +136,21 @@ function workspaceGone(err) {
   return err;
 }
 
+function workspaceFileError(kind, detail) {
+  const factory = vscode.FileSystemError && vscode.FileSystemError[kind];
+  if (typeof factory === 'function') return detail !== undefined ? factory(detail) : factory();
+  const err = new Error(typeof detail === 'string' && detail ? detail : kind);
+  err.code = kind;
+  return err;
+}
+
 class AgentFlowFS {
   constructor(runId) {
     this.runId = runId;
     this._tree = null;
+    this._treeGen = 0;
+    this._pending = null;
+    this._pinnedDirs = new Set();
     this._versions = new Map();
     this._changes = [];
     this._emitter = new vscode.EventEmitter();
@@ -139,18 +165,114 @@ class AgentFlowFS {
     return fetchJSON(path);
   }
 
+  async _write(path, payload, method = 'POST') {
+    const init = { method, credentials: 'same-origin', headers: { Accept: 'application/json' } };
+    if (payload !== undefined) {
+      init.headers['Content-Type'] = 'application/json';
+      init.body = JSON.stringify(payload);
+    }
+    const res = await fetch(`${origin()}${path}`, init);
+    const body = await res.json().catch(() => ({}));
+    if (res.status === 401) throw workspaceFileError('Unavailable', workspaceText('请先登录平台后再打开工作区','Sign in to open the workspace.'));
+    if (res.status === 404) throw workspaceFileError('FileNotFound', body.error);
+    if (!res.ok) {
+      const code = String(body.code || body.reason || '').toLowerCase();
+      const message = String(body.error || '');
+      if (res.status === 409 && (code === 'file_exists' || code === 'already_exists' || message.includes('目标已存在'))) {
+        throw workspaceFileError('FileExists', message || undefined);
+      }
+      throw workspaceFileError('Unavailable', message || workspaceText('工作区操作失败','Workspace operation failed.'));
+    }
+    return body;
+  }
+
+  _addTreeEntry(path, type) {
+    if (!path) return;
+    if (type === 'directory') this._pinnedDirs.add(path);
+    if (!this._tree) return;
+    this._tree = this._tree.filter(item => item.path !== path);
+    this._tree.push({ path, type, name: path.split('/').pop() || path });
+  }
+
+  _mergePinnedDirs(entries) {
+    const list = Array.isArray(entries) ? entries.slice() : [];
+    if (!this._pinnedDirs.size) return list;
+    const present = new Set(list.map(item => item.path));
+    for (const path of [...this._pinnedDirs]) {
+      const parts = path.split('/').filter(Boolean);
+      const stillPresent = list.some(item => item.path === path || (item.path.startsWith(path + '/') && item.type === 'file'));
+      if (stillPresent) {
+        // The server tree confirms the folder exists; it no longer needs a pin.
+        this._pinnedDirs.delete(path);
+        continue;
+      }
+      if (list.some(item => item.path.startsWith(path + '/'))) {
+        // A descendant exists (e.g. a file), so this directory is implied by the tree.
+        this._pinnedDirs.delete(path);
+        continue;
+      }
+      for (let index = 1; index <= parts.length; index++) {
+        const dir = parts.slice(0, index).join('/');
+        if (!present.has(dir)) {
+          present.add(dir);
+          list.push({ path: dir, type: 'directory', name: parts[index - 1] });
+        }
+      }
+    }
+    return list;
+  }
+
+  _removeTreeEntry(path) {
+    if (!path) return [];
+    for (const item of [...this._pinnedDirs]) {
+      if (item === path || item.startsWith(path + '/')) this._pinnedDirs.delete(item);
+    }
+    if (!this._tree) return [];
+    const removed = this._tree.filter(item => item.path === path || item.path.startsWith(path + '/')).map(item => item.path);
+    if (removed.length) this._tree = this._tree.filter(item => !removed.includes(item.path));
+    return removed;
+  }
+
+  _moveTreeEntry(oldPath, newPath) {
+    if (!oldPath || !newPath || oldPath === newPath) return [];
+    if (this._pinnedDirs.size) {
+      const next = new Set();
+      for (const item of this._pinnedDirs) {
+        if (item === oldPath || item.startsWith(oldPath + '/')) next.add(newPath + item.slice(oldPath.length));
+        else next.add(item);
+      }
+      this._pinnedDirs = next;
+    }
+    if (!this._tree) return [];
+    const moved = [];
+    this._tree = this._tree.map(item => {
+      if (item.path !== oldPath && !item.path.startsWith(oldPath + '/')) return item;
+      const to = newPath + item.path.slice(oldPath.length);
+      moved.push([item.path, to]);
+      return { ...item, path: to, name: to.split('/').pop() || to };
+    });
+    return moved;
+  }
+
   async _entries() {
     if (this._tree) return this._tree;
-    if (this._pending) return this._pending;
-    this._pending = (async () => {
+    if (this._pending && this._pending.gen === this._treeGen) return this._pending.promise;
+    const gen = this._treeGen;
+    const promise = (async () => {
       const tree = await this._api(`/api/runs/${encodeURIComponent(this.runId)}/workspace/tree`);
-      this._tree = Array.isArray(tree.entries) ? tree.entries : [];
-      return this._tree;
+      const entries = this._mergePinnedDirs(Array.isArray(tree.entries) ? tree.entries : []);
+      // Only commit the fetched tree if no invalidation/mutation raced with it.
+      if (gen === this._treeGen) {
+        this._tree = entries;
+        if (this._pending && this._pending.gen === gen) this._pending = null;
+      }
+      return entries;
     })();
+    this._pending = { gen, promise };
     try {
-      return await this._pending;
+      return await promise;
     } catch (err) {
-      this._pending = null;
+      if (this._pending && this._pending.gen === gen) this._pending = null;
       throw err;
     }
   }
@@ -160,6 +282,7 @@ class AgentFlowFS {
   }
 
   invalidate() {
+    this._treeGen = (this._treeGen || 0) + 1;
     this._tree = null;
     this._pending = null;
   }
@@ -215,16 +338,121 @@ class AgentFlowFS {
   async writeFile(uri,content,options) {
     if(uriQuery(uri).get('ref'))throw vscode.FileSystemError.NoPermissions();
     const path=uriPath(uri),expected=this._versions.get(path);
+    const known=this._entriesHas(path);
     if(!expected&&!options?.create)throw vscode.FileSystemError.Unavailable(workspaceText('请先读取文件后保存','Read the file before saving.'));
-    const res=await fetch(`${origin()}/api/runs/${encodeURIComponent(this.runId)}/workspace/file`,{method:'PUT',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({path,content:new TextDecoder().decode(content),expectedSha256:expected||"missing"})});
+    // VS Code createFile passes {create:true, overwrite:false}; an existing
+    // file must raise FileExists just like a local provider.
+    if(known&&!expected&&options?.overwrite===false)throw workspaceFileError('FileExists',workspaceText('文件已存在','File already exists.'));
+    const text=new TextDecoder().decode(content);
+    const url=`${origin()}/api/runs/${encodeURIComponent(this.runId)}/workspace/file`;
+    const putFile=expectedSha256=>fetch(url,{method:'PUT',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({path,content:text,expectedSha256})});
+    const fetchCurrentSha256=async()=>{
+      const res=await fetch(`${url}?path=${encodeURIComponent(path)}`,{method:'GET',credentials:'same-origin'});
+      if(res.status===404)return 'missing';
+      if(!res.ok)return 'missing';
+      const data=await res.json().catch(()=>({}));
+      return data.sha256||'missing';
+    };
+    let usedSha=expected||'missing';
+    let res;
+    if(!expected&&options?.create&&options?.overwrite!==false){
+      if(known)usedSha=await fetchCurrentSha256();
+      res=await putFile(usedSha);
+      if(!res.ok&&res.status===409&&!known){
+        const current=await fetchCurrentSha256();
+        usedSha=current;
+        res=await putFile(current);
+      }
+      if(!res.ok&&res.status===409&&known){
+        usedSha=await fetchCurrentSha256();
+        res=await putFile(usedSha);
+      }
+    }else{
+      res=await putFile(usedSha);
+    }
     const body=await res.json().catch(()=>({}));
-    if(!res.ok)throw vscode.FileSystemError.Unavailable(body.error||workspaceText('保存失败','Could not save the file.'));
-    this._versions.set(path,body.sha256);this.invalidate();
-    this._emitter.fire([{type:vscode.FileChangeType.Changed,uri}]);
+    if(!res.ok){
+      const message=String(body.error||'');
+      if(res.status===404)throw workspaceFileError('FileNotFound',message||undefined);
+      if(res.status===409){
+        if(!expected&&options?.create&&options?.overwrite===false)throw workspaceFileError('FileExists',message||undefined);
+        if(body.code==='file_exists')throw workspaceFileError('FileExists',message||undefined);
+      }
+      throw workspaceFileError('Unavailable',message||workspaceText('保存失败','Could not save the file.'));
+    }
+    const wasNew=!expected&&!known&&usedSha==='missing';
+    this._versions.set(path,body.sha256);
+    if(wasNew){
+      for(const ancestor of parentPaths(path))this._addTreeEntry(ancestor,'directory');
+      this._addTreeEntry(path,'file');
+    }
+    this.invalidate();
+    this._emitter.fire([{type:wasNew?vscode.FileChangeType.Created:vscode.FileChangeType.Changed,uri}]);
   }
-  createDirectory() { throw vscode.FileSystemError.NoPermissions(); }
-  delete() { throw vscode.FileSystemError.NoPermissions(); }
-  rename() { throw vscode.FileSystemError.NoPermissions(); }
+  _entriesHas(path){
+    return !!(this._tree&&this._tree.some(item=>item.path===path));
+  }
+  async createDirectory(uri, options) {
+    const path = uriPath(uri);
+    if (!path || uriQuery(uri).get('ref')) throw vscode.FileSystemError.NoPermissions();
+    const body = await this._write(`/api/runs/${encodeURIComponent(this.runId)}/workspace/mkdir`, { path, recursive: options?.recursive !== false });
+    const createdPath = workspaceRepoPath(body, path);
+    // Cache the new directories before dropping the tree: _addTreeEntry bails
+    // out once _tree is null, so the ordering matters.
+    this._addTreeEntry(createdPath, 'directory');
+    for (const ancestor of parentPaths(createdPath)) this._addTreeEntry(ancestor, 'directory');
+    this._emitter.fire([{ type: vscode.FileChangeType.Created, uri: uri.with({ path: '/' + createdPath.replace(/^\/+/, '') }) }]);
+    this.invalidate();
+  }
+
+  async delete(uri, options) {
+    const path = uriPath(uri);
+    if (!path || uriQuery(uri).get('ref')) throw vscode.FileSystemError.NoPermissions();
+    const recursive = !!options?.recursive;
+    await this._write(`/api/runs/${encodeURIComponent(this.runId)}/workspace/file?path=${encodeURIComponent(path)}&recursive=${recursive ? '1' : '0'}`, undefined, 'DELETE');
+    // Collect the cached children before invalidate() clears the tree, so a
+    // recursive delete can still emit Deleted for every removed descendant.
+    const removed = this._removeTreeEntry(path);
+    const all = [...new Set([path, ...removed])];
+    for (const item of all) this._versions.delete(item);
+    this._emitter.fire([{ type: vscode.FileChangeType.Deleted, uri }]);
+    for (const child of removed) {
+      if (child === path) continue;
+      this._emitter.fire([{ type: vscode.FileChangeType.Deleted, uri: workspaceUri(this.runId, child, uri.scheme) }]);
+    }
+    this.invalidate();
+  }
+
+  async rename(oldUri, newUri, options) {
+    const oldPath = uriPath(oldUri);
+    const newPath = uriPath(newUri);
+    if (!oldPath || !newPath || uriQuery(oldUri).get('ref') || uriQuery(newUri).get('ref')) throw vscode.FileSystemError.NoPermissions();
+    if (oldPath === newPath) return;
+    const body = await this._write(`/api/runs/${encodeURIComponent(this.runId)}/workspace/rename`, { oldPath, newPath, overwrite: !!options?.overwrite });
+    const targetPath = workspaceRepoPath(body, newPath);
+    if (oldPath === targetPath) return;
+    // Compute the moved cache entries before invalidate() clears the tree;
+    // without a cached tree fall back to the single pair we know moved.
+    let moved = this._moveTreeEntry(oldPath, targetPath);
+    if (!moved.length) moved = [[oldPath, targetPath]];
+    // Move the cached content hash with the entry: VS Code keeps the open
+    // buffer across a rename, so the next autosave still carries the hash of
+    // the file we read. Dropping it would make that save look like a stale
+    // write and the server answers 409.
+    const carried = moved.map(([from, to]) => [from, to, this._versions.get(from)]);
+    for (const [from, to] of moved) {
+      this._versions.delete(from);
+      this._versions.delete(to);
+    }
+    for (const [, to, previous] of carried) {
+      if (previous) this._versions.set(to, previous);
+    }
+    this._emitter.fire(moved.flatMap(([from, to]) => [
+      { type: vscode.FileChangeType.Deleted, uri: workspaceUri(this.runId, from, oldUri.scheme) },
+      { type: vscode.FileChangeType.Created, uri: workspaceUri(this.runId, to, newUri.scheme) }
+    ]));
+    this.invalidate();
+  }
 }
 
 class AgentFlowBaseFS {
@@ -309,6 +537,22 @@ function changeResourceState(runId, change) {
       arguments: [String(change.path || ''), code]
     }
   };
+}
+
+async function openAgentFlowFile(path, line) {
+  const folder = vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0];
+  const runId = folder && folder.uri.authority ? decodeURIComponent(folder.uri.authority) : '';
+  if (!runId || !path) return;
+  const uri = workspaceUri(runId, path, 'agentflow');
+  const targetLine = Math.max(1, Number(line) || 1) - 1;
+  try {
+    await vscode.commands.executeCommand('agentflow.workspaceReady');
+  } catch (err) {}
+  const document = await vscode.workspace.openTextDocument(uri);
+  const editor = await vscode.window.showTextDocument(document);
+  const position = new vscode.Position(targetLine, 0);
+  editor.selection = new vscode.Selection(position, position);
+  editor.revealRange(new vscode.Range(position, position), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
 }
 
 async function openChange(path, code) {
@@ -548,6 +792,22 @@ async function refreshWorkspace(runId, fs, baseFs, controls, decorations, option
   fs.invalidate();
   if (baseFs && typeof baseFs.invalidate === 'function') baseFs.invalidate();
   fs._changes = changes;
+  const changedPaths = changes.map(item => String(item.path || '')).filter(Boolean);
+  const changedUris = force ? null : new Set(changedPaths.map(path => 'agentflow:' + path));
+  const openPaths = new Set();
+  for (const document of vscode.workspace.textDocuments || []) {
+    if (!document || document.uri.scheme !== 'agentflow') continue;
+    const path = uriPath(document.uri);
+    if (!path || uriQuery(document.uri).get('ref')) continue;
+    openPaths.add(path);
+    if (document.isDirty) continue;
+    if (!force && !changedUris.has('agentflow:' + path) && !changedPaths.some(item => path.startsWith(item + '/'))) continue;
+    fs._versions.delete(path);
+    fs._emitter.fire([{ type: vscode.FileChangeType.Changed, uri: document.uri }]);
+  }
+  for (const key of [...fs._versions.keys()]) {
+    if (!openPaths.has(key)) fs._versions.delete(key);
+  }
   for (const control of controls) {
     applyRepoChanges(control, runId, changesForRepo(changes, control.name));
     if (refreshHistory && control.history && typeof control.history.invalidate === 'function') {
@@ -562,6 +822,7 @@ function startStatusAutoRefresh(context, runId, fs, baseFs, controls, decoration
   let inflight = null;
   let timer = 0;
   let disposed = false;
+  let paused = false;
   let connected;
   const tick = (force) => {
     if (inflight) return inflight;
@@ -584,19 +845,36 @@ function startStatusAutoRefresh(context, runId, fs, baseFs, controls, decoration
     return inflight;
   };
   const schedule = () => {
-    if (disposed) return;
+    if (disposed || paused) return;
     timer = setTimeout(() => {
       Promise.resolve(tick(false)).finally(schedule);
     }, 3000);
   };
-  tick(false).finally(schedule);
+  const setPaused = value => {
+    const next = !!value;
+    if (paused === next) return;
+    paused = next;
+    if (paused) {
+      if (timer) clearTimeout(timer);
+      timer = 0;
+    } else {
+      if (timer) clearTimeout(timer);
+      tick(false).finally(schedule);
+    }
+  };
+  context.subscriptions.push(vscode.commands.registerCommand('agentflow.setVisible', visible => setPaused(!visible)));
+  const windowVisible = () => typeof document === 'undefined' || !('hidden' in document) || !document.hidden;
+  if (typeof document !== 'undefined' && document.addEventListener) {
+    document.addEventListener('visibilitychange', () => setPaused(!windowVisible()));
+  }
+  setPaused(!windowVisible());
   context.subscriptions.push(new vscode.Disposable(() => {
     disposed = true;
     if (timer) clearTimeout(timer);
   }));
   if (vscode.window.onDidChangeWindowState) {
     context.subscriptions.push(vscode.window.onDidChangeWindowState(state => {
-      if (state && state.focused) tick(false);
+      if (state && state.focused && !paused) tick(false);
     }));
   }
 }
@@ -612,7 +890,10 @@ function configuredChanges() {
 function registerWorkspaceTerminal(context,runId){
   context.subscriptions.push(vscode.commands.registerCommand('agentflow.newTerminal',()=>{
     let id='',closed=false,timer,inputChain=Promise.resolve(),queue=Promise.resolve(),closeRequested=false;
+    let resolveIdReady;
+    const idReady=new Promise(resolve=>{resolveIdReady=resolve});
     const write=new vscode.EventEmitter(),exit=new vscode.EventEmitter(),decoder=new TextDecoder();
+    let socket=null,socketOpen=false,socketFailed=false,socketCloseRequested=false,socketClosed=false,latestDimensions=null;
     async function request(operation,extra){
       for(let attempt=0;;attempt++){
         if(closed&&operation!=='close')throw new Error(workspaceText('终端已关闭','The terminal is closed.'));
@@ -628,23 +909,132 @@ function registerWorkspaceTerminal(context,runId){
         throw new Error(body.error||workspaceText(`终端连接失败（HTTP ${res.status}）`,`Terminal connection failed (HTTP ${res.status}).`));
       }
     }
+    function decodeData(data){
+      try{
+        const raw=atob(String(data||''));
+        const bytes=Uint8Array.from(raw,ch=>ch.charCodeAt(0));
+        return decoder.decode(bytes,{stream:true});
+      }catch(err){console.error('[agentflow] invalid terminal payload',err);return ''}
+    }
+    function terminateSocket(code=1000,reason=''){
+      socketCloseRequested=true;
+      socketClosed=true;
+      socketOpen=false;
+      try{socket?.close(code,reason)}catch(err){}
+    }
+    function markSocketFailed(){
+      const wasOpen=socketOpen;
+      socketOpen=false;
+      socketFailed=true;
+      socketClosed=true;
+      terminateSocket();
+      if(wasOpen&&!closed)poll();
+    }
+    function fallbackClose(){
+      if(id&&!closeRequested&&!socketOpen)closeRemote();
+    }
+    async function connectSocket(terminalId,dimensions){
+      if(typeof WebSocket==='undefined')return false;
+      const url=new URL(`/api/runs/${encodeURIComponent(runId)}/workspace/terminal/stream`,origin());
+      url.searchParams.set('id',terminalId);
+      url.protocol=url.protocol==='https:'?'wss:':'ws:';
+      let settleOpened;
+      const opened=new Promise(resolve=>{settleOpened=resolve});
+      opened.settled=false;
+      const settle=value=>{if(opened.settled)return;opened.settled=true;settleOpened(!!value)};
+      let ws=null;
+      try{
+        ws=new WebSocket(url.toString());
+        socket=ws;
+        socketClosed=false;
+        socketFailed=false;
+        socketCloseRequested=false;
+        ws.binaryType='arraybuffer';
+        ws.addEventListener('open',()=>{
+          if(socket!==ws||socketClosed||closed||socketCloseRequested||socketFailed){settle(false);try{ws.close()}catch(err){}return}
+          socketOpen=true;
+          settle(true);
+          const dims=latestDimensions||dimensions;
+          if(dims&&!socketSend({type:'resize',cols:dims.columns,rows:dims.rows}))markSocketFailed();
+        });
+        ws.addEventListener('message',event=>{
+          if(socket!==ws)return;
+          let message;
+          try{message=JSON.parse(typeof event.data==='string'?event.data:new TextDecoder().decode(event.data))}catch(err){return}
+          if(message?.type==='data'){const text=decodeData(message.data||message.payload);if(text)write.fire(text)}
+          else if(message?.type==='handshake'){}
+          else if(message?.type==='exit'){closed=true;socketCloseRequested=true;write.fire(decoder.decode());exit.fire(Number(message.code)||0)}
+          else if(message?.type==='error'){
+            // Surface the server's own message: fail() bails out while the
+            // socket looks open, so drop the stream first.
+            const msg=message.error||workspaceText('终端连接失败','Terminal connection failed.');
+            const replaced=message.code==='replaced'||String(message.error||'').includes('终端已在其他窗口连接');
+            if(socketOpen){socketOpen=false;terminateSocket();fail(new Error(msg),{closeRemote:!replaced});}
+            else settle(false);
+          }
+        });
+        ws.addEventListener('error',()=>{
+          if(socket!==ws)return;
+          if(!opened.settled){
+            // Fail the handshake right away instead of waiting for the 3s
+            // timeout; retire the socket before settling so a late open event
+            // cannot resurrect it alongside HTTP polling.
+            socketClosed=true;socketOpen=false;socketFailed=true;socketCloseRequested=true;
+            try{ws.close()}catch(err){}
+          }
+          settle(false);
+        });
+        ws.addEventListener('close',()=>{
+          if(socket!==ws)return;
+          const wasOpen=socketOpen;socketOpen=false;socketClosed=true;
+          if(!wasOpen||socketCloseRequested||closed||socketFailed)return;
+          // A dropped stream is not a dead shell: the server keeps the PTY for
+          // a short grace window, so resume on the same id through HTTP polling
+          // instead of tearing the terminal down.
+          socketFailed=true;
+          poll();
+        });
+        const timeout=setTimeout(()=>{
+          if(opened.settled)return;
+          // The handshake timed out: retire this socket before settling so a
+          // late open event can never resurrect it alongside HTTP polling.
+          socketClosed=true;socketOpen=false;socketFailed=true;socketCloseRequested=true;
+          try{ws.close()}catch(err){}
+          settle(false);
+        },3000);
+        opened.finally(()=>clearTimeout(timeout));
+      }catch(err){settle(false)}
+      const connected=await opened;
+      if(!connected){
+        socketFailed=true;
+        if(socket===ws){socket=null;socketClosed=true;socketOpen=false;}
+        if(ws){try{ws.close()}catch(err){}}
+        return false;
+      }
+      return true;
+    }
+    function socketSend(payload){
+      if(!socket||!socketOpen||socketFailed)return false;
+      try{socket.send(JSON.stringify(payload));return true}catch(err){return false}
+    }
+
     function rpc(operation,extra={}){
       // Poll, resize, input and close all share one queue; window resizing
       // must not compete with the first read for the workspace-use lease.
       const pending=queue.then(()=>request(operation,extra));queue=pending.catch(()=>{});return pending;
     }
     function closeRemote(){if(id&&!closeRequested){closeRequested=true;rpc('close').catch(()=>{})}}
-    function fail(err){
-      if(closed)return;
-      closed=true;clearTimeout(timer);const message=err?.message||String(err);
+    function fail(err,{closeRemote:shouldCloseRemote=true}={}){
+      if(closed||socketOpen)return;
+      closed=true;clearTimeout(timer);resolveIdReady?.();const message=err?.message||String(err);
       write.fire('\r\n'+workspaceText('[终端连接失败]','[Terminal connection failed]')+' '+message+'\r\n'+workspaceText('请关闭此终端后重新打开。','Close this terminal and open a new one.')+'\r\n');
       vscode.window.showErrorMessage(workspaceText('任务终端：','Task terminal: ')+message);
-      closeRemote();
+      if(shouldCloseRemote)closeRemote();
       // This was an API/connection error, not a shell exit. Keep its real
       // reason visible instead of replacing it with VS Code's exit-code toast.
     }
     async function poll(){
-      if(closed)return;
+      if(closed||socketOpen)return;
       try{
         const data=await rpc('read');if(closed)return;
         if(data.data){const raw=atob(data.data),bytes=Uint8Array.from(raw,c=>c.charCodeAt(0));write.fire(decoder.decode(bytes,{stream:true}))}
@@ -653,10 +1043,56 @@ function registerWorkspaceTerminal(context,runId){
       }catch(err){fail(err)}
     }
     const pty={onDidWrite:write.event,onDidClose:exit.event,
-      open:async dimensions=>{try{const data=await rpc('open',{cols:dimensions?.columns,rows:dimensions?.rows});id=data.id;if(closed){closeRemote();return}poll()}catch(err){fail(err)}},
-      close:()=>{closed=true;clearTimeout(timer);closeRemote()},
-      handleInput:data=>{if(!id||closed)return;inputChain=inputChain.then(async()=>{for(let i=0;i<data.length;i+=4096)await rpc('input',{data:data.slice(i,i+4096)})}).catch(fail)},
-      setDimensions:dimensions=>{if(id&&!closed)rpc('resize',{cols:dimensions.columns,rows:dimensions.rows}).catch(fail)}
+      open:async dimensions=>{
+        if(dimensions)latestDimensions=dimensions;
+        try{
+          const data=await rpc('open',{cols:dimensions?.columns,rows:dimensions?.rows});
+          id=data.id;
+          resolveIdReady?.();
+          if(closed){closeRemote();return}
+          // The stream attaches to an already-open PTY; open it first so a
+          // failed websocket can still fall back to HTTP polling on this id.
+          if(await connectSocket(id,dimensions))return;
+          poll();
+        }catch(err){resolveIdReady?.();fail(err)}
+      },
+      close:()=>{
+        closed=true;clearTimeout(timer);resolveIdReady?.();
+        if(socketOpen){
+          const sent=socketSend({type:'close'});
+          socketFailed=true;
+          terminateSocket();
+          if(!sent)closeRemote();
+          return;
+        }
+        socketFailed=true;socketClosed=true;socketOpen=false;
+        if(socket){try{socket.close()}catch(err){}socket=null}
+        fallbackClose();
+      },
+      handleInput:data=>{
+        if(!data||closed)return;
+        inputChain=inputChain.then(async()=>{
+          if(closed)return;
+          if(!id)await idReady;
+          if(!id||closed)return;
+          for(let i=0;i<data.length;i+=4096){
+            const chunk=data.slice(i,i+4096);
+            if(socketOpen){
+              if(socketSend({type:'input',data:chunk}))continue;
+              markSocketFailed();
+            }
+            await rpc('input',{data:chunk});
+          }
+        }).catch(fail);
+      },
+      setDimensions:dimensions=>{
+        if(dimensions)latestDimensions=dimensions;
+        if(socketOpen){
+          if(socketSend({type:'resize',cols:dimensions.columns,rows:dimensions.rows}))return;
+          markSocketFailed();
+        }
+        if(id&&!closed)rpc('resize',{cols:dimensions.columns,rows:dimensions.rows}).catch(fail);
+      }
     };const term=vscode.window.createTerminal({name:workspaceText('任务终端','Task terminal'),pty});context.subscriptions.push(term,write,exit);term.show();
   }));
 }
@@ -673,6 +1109,10 @@ function activate(context) {
   const initialChanges = configuredChanges();
   const controls = [];
   context.subscriptions.push(vscode.commands.registerCommand('agentflow.openChange', openChange));
+  context.subscriptions.push(vscode.commands.registerCommand('agentflow.openFile', (path, line) => {
+    const value = path && typeof path === 'object' ? path : { path, line };
+    return openAgentFlowFile(value.path, value.line);
+  }));
   context.subscriptions.push(vscode.commands.registerCommand('agentflow.refresh', async () => {
     try {
       await refreshWorkspace(runId, fs, baseFs, controls, decorations, { force: true });

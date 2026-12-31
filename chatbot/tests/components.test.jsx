@@ -302,7 +302,7 @@ describe("content and panels", () => {
       }} />,
     );
     const frame = await screen.findByTitle("HTML 产物预览");
-    expect(frame).toHaveAttribute("sandbox", "allow-scripts");
+    expect(frame).toHaveAttribute("sandbox", "allow-scripts allow-forms allow-modals");
     expect(frame).toHaveAttribute("src", "/chatbot/preview.html");
     await user.click(screen.getByRole("tab", { name: "源码" }));
     expect(screen.getByText("<h1>Demo</h1>")).toBeInTheDocument();
@@ -325,7 +325,7 @@ describe("content and panels", () => {
       }} />,
     );
     const frame = await screen.findByTitle("HTML 产物预览");
-    expect(frame).toHaveAttribute("sandbox", "allow-scripts");
+    expect(frame).toHaveAttribute("sandbox", "allow-scripts allow-forms allow-modals");
     expect(frame).toHaveAttribute("src", "/chatbot/preview.html");
     globalThis.fetch = originalFetch;
   });
@@ -1193,6 +1193,116 @@ describe("content and panels", () => {
     const link = screen.getByTitle("agent-flow !631 · 在代码仓库打开");
     expect(link.getAttribute("href")).toBe(mr.url);
     expect(link.getAttribute("target")).toBe("_blank");
+  });
+
+  test("lists previewable workspace files and skips binary ones", () => {
+    const workspaceChanges = {
+      status: "ready",
+      files: [
+        { path: "docs/diagram.svg", status: "A" },
+        { path: "assets/shot.png", status: "A" },
+      ],
+      repositories: [],
+    };
+    render(
+      <div className="chat-shell">
+        <header className="conversation-header" />
+        <main className="conversation-main" />
+        <ArtifactPanel
+          artifacts={[]}
+          runs={[]}
+          selected={null}
+          setSelected={vi.fn()}
+          chat={chat}
+          onClose={vi.fn()}
+          open
+          view="artifacts"
+          workspaceRunId="run-9"
+          workspaceChanges={workspaceChanges}
+        />
+      </div>,
+    );
+    // Text-previewable formats are opened in the panel, so the row is a button
+    // without an href: the file endpoint answers JSON, not the file body.
+    const svgRow = screen.getByText("diagram.svg").closest("button");
+    expect(svgRow).not.toBeNull();
+    expect(svgRow.getAttribute("href")).toBeNull();
+    expect(screen.getByRole("heading", { name: "工作区产出" })).toBeInTheDocument();
+    // Images cannot be previewed by the workspace file endpoint, so they are
+    // left out of the artifact list entirely rather than shown broken.
+    expect(screen.queryByText("shot.png")).toBeNull();
+  });
+
+  test("keeps the IDE iframe alive once its tab has been opened", () => {
+    const shell = (props) => (
+      <div className="chat-shell">
+        <header className="conversation-header" />
+        <main className="conversation-main" />
+        <ArtifactPanel
+          artifacts={[]}
+          runs={[]}
+          selected={null}
+          setSelected={vi.fn()}
+          chat={chat}
+          onClose={vi.fn()}
+          open
+          workspaceRunId="run-9"
+          {...props}
+        />
+      </div>
+    );
+    const { rerender } = render(shell({ view: "artifacts" }));
+    // Opening the panel must not boot three iframes up front.
+    expect(screen.queryByLabelText("VS Code")).toBeNull();
+    rerender(shell({ view: "ide" }));
+    expect(screen.getByLabelText("VS Code")).toBeInTheDocument();
+    rerender(shell({ view: "artifacts" }));
+    // Hidden, not unmounted: switching back keeps the editor state.
+    expect(screen.getByLabelText("VS Code")).toBeInTheDocument();
+  });
+
+  test("每个产物分类的计数与列表一致", () => {
+    // A mermaid deliverable and an external link are both counted under
+    // 文件与网页, so both must remain visible after that pill is chosen; a
+    // workspace file is counted under its own pill and must not leak in.
+    render(
+      <div className="chat-shell">
+        <header className="conversation-header" />
+        <main className="conversation-main" />
+        <ArtifactPanel
+          artifacts={[
+            { id: "m1", kind: "mermaid", name: "architecture.mmd", content: "graph TD; A-->B;" },
+            { id: "l1", kind: "link", name: "设计文档", url: "https://example.com/spec", external: true },
+          ]}
+          runs={[]}
+          selected={null}
+          setSelected={vi.fn()}
+          chat={chat}
+          onClose={vi.fn()}
+          open
+          view="artifacts"
+          workspaceRunId="run-9"
+          workspaceChanges={{
+            status: "ready",
+            files: [{ path: "docs/diagram.svg", status: "A" }],
+            repositories: [],
+          }}
+        />
+      </div>,
+    );
+    const pills = screen.getByRole("group", { name: "产物分类" });
+    expect(within(pills).getByRole("button", { name: "文件与网页" })).toBeInTheDocument();
+    expect(within(pills).getByRole("button", { name: "工作区产出" })).toBeInTheDocument();
+
+    fireEvent.click(within(pills).getByRole("button", { name: "文件与网页" }));
+    expect(screen.getByText("architecture.mmd")).toBeInTheDocument();
+    expect(screen.getByText("设计文档")).toBeInTheDocument();
+    expect(screen.queryByText("diagram.svg")).toBeNull();
+
+    fireEvent.click(within(pills).getByRole("button", { name: "工作区产出" }));
+    expect(screen.getByText("diagram.svg")).toBeInTheDocument();
+    expect(screen.queryByText("architecture.mmd")).toBeNull();
+    expect(screen.queryByText("设计文档")).toBeNull();
   });
 
 });

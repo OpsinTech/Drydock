@@ -617,4 +617,20 @@ func TestProjectContentReadsRequireMembership(t *testing.T) {
 			t.Fatalf("%s /api/issues?projectId=p1: want 1, got %d %+v", name, w.Code, list)
 		}
 	}
+
+	t.Run("unprojected non-personal run writes require responsible user or admin", func(t *testing.T) {
+		if err := s.PutPreview(domain.RunPreview{ID: "preview-orphan", RunID: "r-orphan", Status: domain.PreviewReady, StorageKey: "archive"}); err != nil {
+			t.Fatal(err)
+		}
+		const path = "/api/runs/r-orphan/preview/detect"
+		if w := request(other, http.MethodPost, path); w.Code != http.StatusForbidden {
+			t.Fatalf("non-owner write unprojected run: want 403, got %d %s", w.Code, w.Body.String())
+		}
+		if w := request(owner, http.MethodPost, path); w.Code != http.StatusOK {
+			t.Fatalf("owner write unprojected run: want 200, got %d %s", w.Code, w.Body.String())
+		}
+		if w := request(admin, http.MethodPost, path); w.Code != http.StatusOK {
+			t.Fatalf("admin write unprojected run: want 200, got %d %s", w.Code, w.Body.String())
+		}
+	})
 }

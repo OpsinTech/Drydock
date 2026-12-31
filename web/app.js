@@ -1,6 +1,6 @@
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
-const SIDEBAR_WIDTH_KEY='agentflow.sidebarWidth',SIDEBAR_LAYOUT_KEY='agentflow.sidebarLayoutVersion',SIDEBAR_LAYOUT_VERSION='grasp-reference-v3';
+const SIDEBAR_WIDTH_KEY='agentflow.sidebarWidth',SIDEBAR_LAYOUT_KEY='agentflow.sidebarLayoutVersion',SIDEBAR_LAYOUT_VERSION='grasp-reference-v4';
 // Apply the Grasp reference width once before a workbench iframe can read old widths.
 if(localStorage.getItem(SIDEBAR_LAYOUT_KEY)!==SIDEBAR_LAYOUT_VERSION){localStorage.removeItem(SIDEBAR_WIDTH_KEY);localStorage.setItem(SIDEBAR_LAYOUT_KEY,SIDEBAR_LAYOUT_VERSION)}
 window.__AGENTFLOW_APP_DOMAIN__ = document.querySelector('meta[name="agentflow-app-domain"]')?.content || window.__AGENTFLOW_APP_DOMAIN__ || '';
@@ -1227,6 +1227,7 @@ window.addEventListener('storage',event=>{if(!event.key||event.key===THEME_KEY)a
 function bind(){
 	prepareMCPFormHints();
   $('#returnToQuickAccess')?.addEventListener('click',returnToQuickAccess);
+  $('#railCommandTrigger')?.addEventListener('click',()=>openCommandPalette());
   $$('.nav[data-view]').forEach(btn=>btn.onclick=async()=>{
     if(!(await confirmAssetLeave()))return;
     if(btn.dataset.view==='projects'&&state.projectAdminDetailId){
@@ -1238,7 +1239,7 @@ function bind(){
     }else if(btn.dataset.view==='collaboration'&&isSettingsManagementView(activeViewName())){
       returnToWorkbench({openChat:true});
     }else{
-      if(btn.dataset.view==='collaboration'&&activeViewName()==='issues')openChatInProject(state.projectFilter);
+      if(btn.dataset.view==='collaboration'&&['issues','approvals','runs','aiSchedules','sops','flow','observability'].includes(activeViewName()))openChatInProject(state.projectFilter);
       switchView(btn.dataset.view);
     }
   });
@@ -1336,7 +1337,8 @@ function bind(){
       }
     });
   }
-  $('#commandPaletteTrigger').onclick=openCommandPalette;
+  $('#commandPaletteTrigger')?.addEventListener('click',openCommandPalette);
+  $('#topbarBrand')?.addEventListener('click',e=>{e.preventDefault();switchView('collaboration');});
   $('#commandScopeFilter').onchange=renderCommandResults;
   $('#commandPalette').onclick=e=>{if(e.target===$('#commandPalette'))closeCommandPalette()};
   $('#commandSearch').oninput=renderCommandResults;
@@ -1599,6 +1601,30 @@ function bind(){
       if($('#flowView')?.classList.contains('active')&&closeNodeDrawer())return;
     }
   });
+  // G + 字母全局一级导航快捷键（输入框、弹窗或 IME 组合输入时自动忽略）。
+  (function bindRailNavShortcuts(){
+    const map={h:'collaboration',i:'issues',a:'approvals',r:'runs',t:'aiSchedules',f:'sops',o:'observability',s:'settings'};
+    let armed=false,timer=0;
+    const clear=()=>{armed=false;clearTimeout(timer);timer=0};
+    const isTyping=el=>!el?false:Boolean(el.closest?.('input,textarea,select,[contenteditable="true"],.monaco-editor,.xterm'));
+    document.addEventListener('keydown',async e=>{
+      if(e.isComposing||e.keyCode===229||e.metaKey||e.ctrlKey||e.altKey)return;
+      if($('#artifactModal')?.open||!$('#commandPalette')?.hidden||document.querySelector('.modal.open')||state.drawerOpen)return clear();
+      if(isTyping(e.target))return clear();
+      const key=String(e.key||'').toLowerCase();
+      if(!armed){
+        if(key==='g'){armed=true;clearTimeout(timer);timer=setTimeout(clear,900)}
+        return;
+      }
+      clear();
+      const view=map[key];
+      if(!view)return;
+      e.preventDefault();
+      if(!(await confirmAssetLeave()))return;
+      if(view==='collaboration'&&['issues','approvals','runs','aiSchedules','sops','flow','observability'].includes(activeViewName()))openChatInProject(state.projectFilter);
+      switchView(view);
+    });
+  })();
 
   // --- 工作台 / 待办验收 / 可观测与分析 / Issue 详情抽屉 ---
   $('.platform-sidebar .brand')?.addEventListener('click',()=>switchView('collaboration'));
@@ -1745,6 +1771,7 @@ function nativeChatProjectId(){
 }
 let workbenchReturnProjectId;
 let issueListSettingsReturn;
+let settingsReturnView;
 function openChatInProject(projectId){
   rememberActiveProject(projectId);
   $('#chatNextFrame')?.contentWindow?.postMessage({type:'agentflow-project-context',projectId},location.origin);
@@ -1753,7 +1780,8 @@ async function returnToWorkbench({openChat=false}={}){
   if(!await confirmAssetLeave()||!await confirmDiscardProjectDraft())return;
   if(activeViewName()==='projects'&&projectAdminDirty())resetProjectAdminDetail();
   const issueList=issueListSettingsReturn;
-  const projectId=issueList?.projectId??workbenchReturnProjectId;
+  const savedReturn=settingsReturnView;
+  const projectId=issueList?.projectId??savedReturn?.projectId??workbenchReturnProjectId;
   const canRestore=projectId===''||(state.data.projects||[]).some(project=>project.id===projectId&&!project.restricted);
   if(canRestore){
     if(projectId&&projectId!==state.projectFilter&&!await selectProject(projectId))return;
@@ -1762,8 +1790,9 @@ async function returnToWorkbench({openChat=false}={}){
   }
   workbenchReturnProjectId=undefined;
   issueListSettingsReturn=undefined;
+  settingsReturnView=undefined;
   if(issueList&&canRestore)restoreIssueListSettings(issueList);
-  switchView(issueList&&!openChat?'issues':'collaboration');
+  switchView(openChat?'collaboration':issueList?'issues':(savedReturn?.view||'collaboration'));
 }
 function postNativeChatProject(frame){
   frame.contentWindow?.postMessage({type:'agentflow-project-context',projectId:nativeChatProjectId(),initial:true},location.origin);
@@ -2005,7 +2034,7 @@ function settingsSidebarExpanded(){
 }
 let settingsSidebarEntryFrame=0;
 let settingsSidebarWasManaged=false;
-const settingsManagementViews=['settings','assistant','projects','bots','projectCredentials','sops','flow','runs','aiSchedules','agents','mcp','rules','skills','knowledge','runners','sandboxes','evolution','guide','platform'];
+const settingsManagementViews=['settings','assistant','projects','bots','projectCredentials','agents','mcp','rules','skills','knowledge','runners','sandboxes','evolution','guide','platform'];
 const settingsRouteMotion=matchMedia('(prefers-reduced-motion: reduce)');
 let settingsRouteTransition=null;
 let settingsRouteApplying=false;
@@ -2023,9 +2052,9 @@ function settingsRouteSurface(name){
     const shell=frame?.contentDocument?.querySelector('.chat-shell');
     const nav=shell?.querySelector('.conversation-sidebar'),header=shell?.querySelector('.brand');
     if(!shell||!nav||!header)return null;
-    const frameRect=frame.getBoundingClientRect(),width=parseFloat(shell.style.getPropertyValue('--sidebar-width'))||304;
+    const frameRect=frame.getBoundingClientRect(),width=parseFloat(shell.style.getPropertyValue('--sidebar-width'))||268;
     const top=frameRect.top+header.getBoundingClientRect().bottom;
-    return {nav,shell,expanded:!shell.classList.contains('sidebar-hidden'),geometry:{left:frameRect.left+1,top,width:width-2,height:Math.max(0,frameRect.bottom-14-top-1),background:shell.ownerDocument.defaultView.getComputedStyle(shell).backgroundColor}};
+    return {nav,shell,expanded:!shell.classList.contains('sidebar-hidden'),geometry:{left:frameRect.left+1,top,width:width-2,height:Math.max(0,frameRect.bottom-top-1),background:shell.ownerDocument.defaultView.getComputedStyle(shell).backgroundColor}};
   }catch{return null}
 }
 function cancelSettingsRouteTransition(){
@@ -2138,7 +2167,13 @@ function setSettingsSidebarExpanded(expanded,focusToggle=false){
   document.body.classList.toggle('settings-sidebar-entering',animateEntry);
   document.body.classList.toggle('settings-sidebar-hidden',managing&&!open);
   document.body.classList.toggle('sidebar-open',open&&matchMedia('(max-width:1000px)').matches);
-  const returnLabel=issueListSettingsReturn?lfT('返回需求列表','Back to requirements'):lfT('返回工作台','Back to workbench');
+  const settingsReturnLabels={
+    runs:lfT('返回运行记录','Back to runs'),
+    aiSchedules:lfT('返回定时任务','Back to scheduled jobs'),
+    sops:lfT('返回流程模板','Back to templates'),
+    flow:lfT('返回流程设计','Back to designer'),
+  };
+  const returnLabel=issueListSettingsReturn?lfT('返回需求列表','Back to requirements'):(settingsReturnView&&settingsReturnLabels[settingsReturnView.view])||lfT('返回工作台','Back to workbench');
   const settingsBack=$('.management-back .nav-label');
   if(settingsBack&&managing)settingsBack.textContent=returnLabel;
   const settingsEntry=$('#railSettingsEntry');
@@ -2455,14 +2490,21 @@ function switchView(name){
   // the workbench in the project shown there, never in one kept from an
   // earlier visit to settings.
   if(isSettingsManagementView(name)&&!settingsRouteApplying){
-    if(previous==='issues')issueListSettingsReturn=captureIssueListSettings();
-    else if(previous&&!isSettingsManagementView(previous)){
+    if(previous==='issues'){
+      issueListSettingsReturn=captureIssueListSettings();
+      settingsReturnView=undefined;
+    }else if(['runs','aiSchedules','sops','flow'].includes(previous)){
+      settingsReturnView={view:previous,projectId:state.projectFilter||''};
+      issueListSettingsReturn=undefined;
+    }else if(previous&&!isSettingsManagementView(previous)){
       workbenchReturnProjectId=nativeChatProjectId();
       issueListSettingsReturn=undefined;
+      settingsReturnView=undefined;
     }
   }else if(!isSettingsManagementView(name)&&isSettingsManagementView(previous)){
     workbenchReturnProjectId=undefined;
     issueListSettingsReturn=undefined;
+    settingsReturnView=undefined;
   }
   if(previous==='projectCredentials'&&name!=='projectCredentials')closeProjectCredentialsPage();
   if(previous==='guide'&&name!=='guide'&&typeof resetAccessViewDraft==='function')resetAccessViewDraft();
@@ -2498,6 +2540,8 @@ function switchView(name){
   $('#pageTitle').textContent=titles[name]||name;
   // Views that render their own H1 hide the topbar title; #pageTitle keeps its text for tests and assistive tools.
   document.body.classList.toggle('view-has-heading',!!$(`#${target}View`).querySelector('.page-heading,.page-header,.kb-head,.pa-ph'));
+  // Personal and platform-global views do not filter by the topbar project switcher.
+  document.body.classList.toggle('hide-project-switcher',['collaboration','settings','assistant','knowledge','guide','platform'].includes(name));
   const isPureManagement = isSettingsManagementView(name);
   document.body.classList.toggle('management-mode', isPureManagement);
   // At ≤1000px the settings navigation is an overlay drawer: it opens when the
@@ -2507,7 +2551,7 @@ function switchView(name){
   setSettingsSidebarExpanded(!narrowSettings?isPureManagement:staying?settingsSidebarExpanded():!!prevView&&!isSettingsManagementView(previous));
   $('#managementEntry')?.classList.toggle('active', isPureManagement);
   $('#railSettingsEntry')?.classList.toggle('active', isPureManagement);
-  const noSidebarViews = ['issues', 'approvals', 'observability'];
+  const noSidebarViews = ['issues', 'approvals', 'runs', 'aiSchedules', 'sops', 'flow', 'observability'];
   document.body.classList.toggle('no-sidebar', noSidebarViews.includes(name));
   document.body.classList.toggle('chat-next-active', name==='collaboration');
   if(name==='collaboration'||isPureManagement)mountNativeChat();

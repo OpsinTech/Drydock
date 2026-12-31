@@ -134,7 +134,7 @@ func TestPreviewAPIAndPathGateway(t *testing.T) {
 	if routeRec.Code != 200 || !strings.Contains(routeRec.Body.String(), "hello") || !strings.Contains(routeRec.Body.String(), `data-af-preview-history`) {
 		t.Fatalf("refreshing a client route must serve the entry with the history shim: %d %s", routeRec.Code, routeRec.Body.String())
 	}
-	if csp := pageRec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "sandbox") || !strings.Contains(csp, "allow-same-origin") || !strings.Contains(csp, "frame-ancestors") || !strings.Contains(csp, "connect-src 'none'") {
+	if csp := pageRec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "sandbox") || strings.Contains(csp, "allow-same-origin") || !strings.Contains(csp, "frame-ancestors") || !strings.Contains(csp, "connect-src 'none'") || !strings.Contains(csp, "frame-src 'none'") || !strings.Contains(csp, "object-src 'none'") {
 		t.Fatalf("csp %q", csp)
 	}
 	if got := pageRec.Header().Get("Referrer-Policy"); got != "same-origin" {
@@ -220,7 +220,7 @@ func TestPreviewAPIAndPathGateway(t *testing.T) {
 	if !strings.Contains(backedRec.Body.String(), `window.fetch = function`) || !strings.Contains(backedRec.Body.String(), `XMLHttpRequest.prototype.open`) || !strings.Contains(backedRec.Body.String(), `navigator.sendBeacon`) {
 		t.Fatalf("backend intercept missing: %s", backedRec.Body.String())
 	}
-	if csp := backedRec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "connect-src 'self' https://api.example.com") || strings.Contains(csp, "connect-src 'none'") {
+	if csp := backedRec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "connect-src https://api.example.com") || strings.Contains(csp, "connect-src 'none'") {
 		t.Fatalf("backend csp %q", csp)
 	}
 
@@ -429,7 +429,7 @@ func TestRepositoryPreviewSiteBackendAPI(t *testing.T) {
 				t.Fatalf("cleared backend was still injected: %s", csp)
 			}
 		} else if !strings.Contains(rec.Body.String(), "window.__AGENTFLOW_PREVIEW_BACKEND__="+strconv.Quote(backend)) ||
-			!strings.Contains(csp, "connect-src 'self' "+backend+";") {
+			!strings.Contains(csp, "connect-src "+backend+";") {
 			t.Fatalf("unexpected backend at %s: %s", target, csp)
 		}
 	}
@@ -482,4 +482,131 @@ func mustParseURL(t *testing.T, raw string) *url.URL {
 		t.Fatal(err)
 	}
 	return u
+}
+
+func TestDetectRunPreviewAPIAndRunAttachment(t *testing.T) {
+	store, err := repo.OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.Close)
+	root := t.TempDir()
+	eng := engine.New(store, runtime.NewManager(filepath.Join(root, "workspaces")))
+	svc := preview.NewService(store, preview.NewDBStore(store), preview.Config{
+		PublicScheme: "http", FrameAncestors: "http://studio.test", MaxFiles: 20,
+		MaxCompressed: 1 << 20, MaxExpanded: 1 << 20, DefaultRetention: time.Hour,
+		FinalizationTimeout: time.Minute, SessionTTL: time.Hour,
+	})
+	eng.SetPreview(svc)
+	h := New(store, eng, tracker.NewService(), "", "")
+	if err := store.PutIssue(domain.Issue{ID: "issue-proto-1", ProjectID: "proj-1", Title: "Proto", Status: "in_progress"}); err != nil {
+		t.Fatal(err)
+	}
+	run := domain.Run{
+		ID: "run-detect-api", Status: "succeeded",
+		ExecutionContext: domain.TelemetryContext{IssueID: "issue-proto-1", ProjectID: "proj-1"},
+		Nodes:            map[string]*domain.NodeRun{},
+	}
+	if err := store.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	postDetect := func() (int, bool, string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/runs/run-detect-api/preview/detect", nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		var out struct {
+			Detected bool `json:"detected"`
+			Preview  struct {
+				Status     string `json:"status"`
+				SourcePath string `json:"sourcePath"`
+			} `json:"preview"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out.Detected, out.Preview.SourcePath
+	}
+	if code, detected, _ := postDetect(); code != http.StatusOK || detected {
+		t.Fatalf("detect before prototype = %d %v", code, detected)
+	}
+	workspace := eng.RunWorkspace(run.ID)
+	if err := os.MkdirAll(filepath.Join(workspace, "prototype"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "prototype", "index.html"), []byte("<html><body>api proto</body></html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "prototype", "styles.css"), []byte("body{margin:0}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, detected, source := postDetect(); code != http.StatusOK || !detected || source != "prototype" {
+		t.Fatalf("detect with prototype = %d %v %q", code, detected, source)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		p, ok := store.PreviewByRun(run.ID)
+		if ok && p.Status == domain.PreviewReady {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if p, ok := store.PreviewByRun(run.ID); !ok || p.Status != domain.PreviewReady {
+		t.Fatalf("preview not ready: %+v", p)
+	}
+	type previewSummary struct {
+		Status     string `json:"status"`
+		SourcePath string `json:"sourcePath"`
+	}
+	type runPayload struct {
+		ID      string          `json:"id"`
+		Preview *previewSummary `json:"preview"`
+	}
+	get := func(target string) []byte {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d %s", target, rec.Code, rec.Body.String())
+		}
+		return rec.Body.Bytes()
+	}
+	var single runPayload
+	if err := json.Unmarshal(get("/api/runs/run-detect-api"), &single); err != nil {
+		t.Fatal(err)
+	}
+	if single.Preview == nil || single.Preview.Status != "ready" || single.Preview.SourcePath != "prototype" {
+		t.Fatalf("GET /api/runs/:id preview = %+v", single.Preview)
+	}
+	var list []runPayload
+	if err := json.Unmarshal(get("/api/runs"), &list); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, item := range list {
+		if item.ID == run.ID {
+			found = true
+			if item.Preview == nil || item.Preview.Status != "ready" || item.Preview.SourcePath != "prototype" {
+				t.Fatalf("GET /api/runs preview = %+v", item.Preview)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("run-detect-api not returned by GET /api/runs")
+	}
+	var issueRuns []runPayload
+	if err := json.Unmarshal(get("/api/issues/issue-proto-1/runs"), &issueRuns); err != nil {
+		t.Fatal(err)
+	}
+	found = false
+	for _, item := range issueRuns {
+		if item.ID == run.ID {
+			found = true
+			if item.Preview == nil || item.Preview.Status != "ready" || item.Preview.SourcePath != "prototype" {
+				t.Fatalf("GET /api/issues/:id/runs preview = %+v", item.Preview)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("run-detect-api not returned by GET /api/issues/:id/runs")
+	}
 }

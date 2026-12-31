@@ -61,6 +61,24 @@ function runArtifact(run, artifact) {
   };
 }
 
+const normalizePreviewPath = (value) =>
+  String(value || "")
+    .replace(/\\/g, "/")
+    .replace(/^\.\//, "")
+    .replace(/^\/+/, "")
+    .replace(/\/+$/, "");
+
+function artifactMatchesRunPreview(run, artifact) {
+  if (run?.preview?.status !== "ready") return false;
+  const path = normalizePreviewPath(artifact?.path);
+  if (!path) return false;
+  const source = normalizePreviewPath(run?.preview?.sourcePath);
+  const entry = normalizePreviewPath(run?.preview?.entryFile) || "index.html";
+  const entryPath = !source || source === "." ? entry : `${source}/${entry}`;
+  if (path.toLowerCase() === entryPath.toLowerCase()) return true;
+  return (!source || source === ".") && path.toLowerCase() === "index.html";
+}
+
 function NodeDeliverables({ run, node, artifacts, onPreview }) {
   const current = new Map();
   const history = [];
@@ -110,16 +128,69 @@ function NodeDeliverables({ run, node, artifacts, onPreview }) {
       </button>
     );
   }
+  const sitePreview = run?.preview?.status === "ready";
+  // The static prototype preview serves the whole directory; a matching HTML
+  // entry artifact should open that multi-file site, not the single file. Keep
+  // the site row whenever the preview is ready (even if an HTML artifact for
+  // the entry also exists), and hide the duplicate single-file row instead.
+  const currentArtifacts = [...current.values()].filter(
+    (artifact) =>
+      !(
+        sitePreview &&
+        artifactMatchesRunPreview(run, artifact) &&
+        runArtifact(run, artifact).kind === "html"
+      ),
+  );
   return (
     <div className="node-artifacts">
-      {[...current.values()].map((artifact) => row(artifact, node.status === "succeeded"))}
+      {sitePreview ? (
+        <button
+          type="button"
+          className="artifact-row"
+          key={`preview-site-${run.id}`}
+          onClick={() =>
+            onPreview({
+              id: `preview-site-${run.id}`,
+              kind: "preview-site",
+              name: uiText("原型页面", "Prototype page"),
+              source: run.preview.sourcePath || "prototype",
+              runId: run.id,
+              sourcePath: run.preview.sourcePath,
+              entryFile: run.preview.entryFile,
+              fileCount: run.preview.fileCount,
+            })
+          }
+        >
+          <Globe size={17} />
+          <span>
+            <strong>{uiText("原型页面", "Prototype page")}</strong>
+            <small>
+              {[
+                run.preview.sourcePath || "prototype",
+                run.preview.fileCount
+                  ? uiText(
+                      `${run.preview.fileCount} 个文件`,
+                      `${run.preview.fileCount} ${run.preview.fileCount === 1 ? "file" : "files"}`,
+                    )
+                  : "",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </small>
+          </span>
+          <span className="node-deliverable-preview">
+            {uiText("交互预览", "Preview")} <ChevronRight size={14} />
+          </span>
+        </button>
+      ) : null}
+      {currentArtifacts.map((artifact) => row(artifact, node.status === "succeeded"))}
       {[[history, "历史快照"], [retrospectives, "执行复盘"]].map(([items, label]) => items.length ? (
         <details className="node-artifact-history" key={label}>
           <summary>{label} · {items.length}</summary>
           {items.map((artifact) => row(artifact))}
         </details>
       ) : null)}
-      {!artifacts.length ? <p className="muted">这个节点尚未生成产物。</p> : null}
+      {!artifacts.length && !sitePreview ? <p className="muted">这个节点尚未生成产物。</p> : null}
     </div>
   );
 }

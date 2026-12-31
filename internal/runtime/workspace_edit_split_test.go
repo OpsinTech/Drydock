@@ -83,7 +83,7 @@ func TestReplaceWorkspaceFile(t *testing.T) {
 	}
 	defer base.Close()
 	rel := filepath.Join("src", "main.go")
-	if err = replaceWorkspaceFile(base, root, rel, "new", 0640); err != nil {
+	if err = replaceWorkspaceFile(base, rel, "new", 0640); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(target)
@@ -97,7 +97,7 @@ func TestReplaceWorkspaceFile(t *testing.T) {
 	if leftovers, _ := filepath.Glob(filepath.Join(root, "src", ".agentflow-edit-*")); len(leftovers) != 0 {
 		t.Fatalf("temporary files left behind: %v", leftovers)
 	}
-	if err = replaceWorkspaceFile(base, root, filepath.Join("missing", "x.go"), "x", 0644); err == nil {
+	if err = replaceWorkspaceFile(base, filepath.Join("missing", "x.go"), "x", 0644); err == nil {
 		t.Fatal("replace into a missing directory succeeded")
 	}
 }

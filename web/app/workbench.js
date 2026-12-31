@@ -19,12 +19,63 @@ function openRunFromId(id,opts={}){
   if(navigation?.then)return navigation.then(()=>{if(activeViewName()==='runs')showRunDetail(id)});
   showRunDetail(id);
 }
+function updateRailStatusBadges(){
+  const runsBadge=$('#runsNavBadge');
+  if(runsBadge){
+    const rawRuns=state.data?.runs||[];
+    const list=typeof scopedRuns==='function'&&typeof sopRuns==='function'
+      ?scopedRuns(sopRuns(rawRuns))
+      :rawRuns.filter(r=>!state.projectFilter||!r.projectId||r.projectId===state.projectFilter);
+    const failedCount=list.filter(r=>typeof runHasFailedStep==='function'?runHasFailedStep(r):r.status==='failed').length;
+    const activeCount=list.filter(r=>(typeof runLiveState==='function'?runLiveState(r):r.status==='running')||r.status==='queued').length;
+    if(failedCount>0){
+      runsBadge.hidden=false;
+      runsBadge.classList.remove('is-live');
+      runsBadge.textContent=failedCount>99?'99+':String(failedCount);
+      runsBadge.title=lfT(`${failedCount} 条运行有失败节点`,`${failedCount} runs have failed steps`);
+    }else if(activeCount>0){
+      runsBadge.hidden=false;
+      runsBadge.classList.add('is-live');
+      runsBadge.textContent='';
+      runsBadge.title=lfT(`${activeCount} 条运行进行中`,`${activeCount} runs active`);
+    }else{
+      runsBadge.hidden=true;
+      runsBadge.classList.remove('is-live');
+      runsBadge.textContent='';
+      runsBadge.removeAttribute('title');
+    }
+  }
+  const schedBadge=$('#schedulesNavBadge');
+  if(schedBadge){
+    const jobs=(state.data?.scheduleJobs||[]).filter(j=>!state.projectFilter||j.projectId===state.projectFilter);
+    const failedJobs=jobs.filter(j=>j.enabled!==false&&j.lastStatus==='failed').length;
+    const runningJobs=jobs.filter(j=>j.lastStatus==='running').length;
+    if(failedJobs>0){
+      schedBadge.hidden=false;
+      schedBadge.classList.remove('is-live');
+      schedBadge.textContent='';
+      schedBadge.title=lfT(`${failedJobs} 个定时任务最近执行失败`,`${failedJobs} scheduled jobs failed recently`);
+    }else if(runningJobs>0){
+      schedBadge.hidden=false;
+      schedBadge.classList.add('is-live');
+      schedBadge.textContent='';
+      schedBadge.title=lfT(`${runningJobs} 个定时任务正在执行`,`${runningJobs} scheduled jobs running`);
+    }else{
+      schedBadge.hidden=true;
+      schedBadge.classList.remove('is-live');
+      schedBadge.textContent='';
+      schedBadge.removeAttribute('title');
+    }
+  }
+}
 function updateApprovalBadge(){
   const n=approvalItems().length;
   const badge=$('#approvalNavBadge');
-  if(!badge)return;
-  badge.hidden=!n;
-  badge.textContent=n||'';
+  if(badge){
+    badge.hidden=!n;
+    badge.textContent=n||'';
+  }
+  if(typeof updateRailStatusBadges==='function')updateRailStatusBadges();
 }
 
 // ================= 个人凭证 =================
@@ -182,23 +233,34 @@ async function loadCredentialEffortCatalogs(){
   if(!credentialEffortCatalogRequest)credentialEffortCatalogRequest=api('/api/executor-models?builtin=1',{silent:true}).then(data=>{credentialEffortCatalogs=data}).catch(()=>{}).finally(()=>{credentialEffortCatalogRequest=null});
   await credentialEffortCatalogRequest;
 }
+// Engines whose CLI accepts a saved context window, and the subset that also
+// accepts a saved max-output limit. A self-hosted gateway caps both. Codex takes
+// the context window only, Claude Code the max-output limit only (it has no flag
+// for the cap, so the platform exports it as an environment variable).
+const CREDENTIAL_CATALOG_CONTEXT_ENGINES=new Set(['codex','opencode','kimi','pi','dsh']);
+const CREDENTIAL_CATALOG_OUTPUT_ENGINES=new Set(['claude-code','opencode','kimi','pi','dsh']);
+function credentialCatalogLimitFields(engine){
+  return {context:CREDENTIAL_CATALOG_CONTEXT_ENGINES.has(engine),output:CREDENTIAL_CATALOG_OUTPUT_ENGINES.has(engine)};
+}
 function credentialCatalogModels(value){
   return (Array.isArray(value)?value:[]).map(model=>{
     const id=String(model?.id||'').trim(),name=String(model?.name||'').trim();
     const metadata={
       ...(model?.contextWindow!=null?{contextWindow:Number(model.contextWindow)}:{}),
+      ...(model?.maxOutputTokens!=null?{maxOutputTokens:Number(model.maxOutputTokens)}:{}),
       ...(model?.efforts?{efforts:model.efforts,defaultEffort:model.defaultEffort}:{}),
       ...(Array.isArray(model?.reasoningEfforts)?{reasoningEfforts:model.reasoningEfforts}:{}),
       ...(Array.isArray(model?.discoveredReasoningEfforts)?{discoveredReasoningEfforts:model.discoveredReasoningEfforts}:{}),
     };
     return {id,name:name===id?'':name,...metadata};
-  }).filter(model=>model.id||model.name||model.contextWindow!=null);
+  }).filter(model=>model.id||model.name||model.contextWindow!=null||model.maxOutputTokens!=null);
 }
 function credentialCatalogStored(models){return credentialCatalogModels(models).map(({name,...model})=>name?{...model,name}:model)}
 function credentialCatalogKey(models){
   return JSON.stringify(credentialCatalogModels(models).map(model=>[
     model.id,model.name,
     model.contextWindow??null,
+    model.maxOutputTokens??null,
     model.reasoningEfforts?.slice().sort()??null,
     model.discoveredReasoningEfforts?.slice().sort()??null,
     Object.entries(model.efforts||{}).sort(([a],[b])=>a.localeCompare(b)),model.defaultEffort||'',
@@ -216,6 +278,12 @@ function credentialCatalogError(models){
     if([...name].length>64)return {index,field:'name',error:'显示名称不能超过 64 个字符'};
     if(model.contextWindow!=null&&(!Number.isInteger(model.contextWindow)||model.contextWindow<1||model.contextWindow>100000000)){
       return {index,field:'contextWindow',error:lfT('上下文大小须为 1 到 100,000,000 之间的整数。','Context size must be a whole number between 1 and 100,000,000.')};
+    }
+    if(model.maxOutputTokens!=null&&(!Number.isInteger(model.maxOutputTokens)||model.maxOutputTokens<1||model.maxOutputTokens>1000000)){
+      return {index,field:'maxOutputTokens',error:lfT('最大输出长度须为 1 到 1,000,000 之间的整数。','Max output tokens must be a whole number between 1 and 1,000,000.')};
+    }
+    if(model.contextWindow!=null&&model.maxOutputTokens!=null&&model.maxOutputTokens>model.contextWindow){
+      return {index,field:'maxOutputTokens',error:lfT('最大输出长度不能大于上下文大小。','Max output tokens cannot exceed the context size.')};
     }
     seen.add(id);
   }
@@ -258,9 +326,12 @@ function refreshCredentialCatalogEfforts(catalog){
     });
   });
 }
-function credentialCatalogRowHTML(model={},engine='',contextWindow=engine==='codex'){
+function credentialCatalogRowHTML(model={},engine='',showLimits=true){
   const metadata=` data-catalog-metadata="${escapeHTML(JSON.stringify(credentialCatalogModels([model])[0]||{}))}"`;
-  const context=contextWindow?`<label class="credential-catalog-context">${lfT('上下文大小（Token）','Context size (tokens)')}<input type="number" class="credential-mono" min="1" max="100000000" step="1" data-catalog-field="contextWindow" value="${escapeHTML(model.contextWindow??'')}" placeholder="${lfT('Codex 默认','Codex default')}"></label>`:'';
+  const limits=showLimits?credentialCatalogLimitFields(engine):{context:false,output:false};
+  const contextField=limits.context?`<label>${lfT('上下文大小（Token）','Context size (tokens)')}<input type="number" class="credential-mono" min="1" max="100000000" step="1" data-catalog-field="contextWindow" value="${escapeHTML(model.contextWindow??'')}" placeholder="${lfT('CLI 默认','CLI default')}"></label>`:'';
+  const outputField=limits.output?`<label>${lfT('最大输出（Token）','Max output (tokens)')}<input type="number" class="credential-mono" min="1" max="1000000" step="1" data-catalog-field="maxOutputTokens" value="${escapeHTML(model.maxOutputTokens??'')}" placeholder="${lfT('CLI 默认','CLI default')}"></label>`:'';
+  const context=contextField||outputField?`<div class="credential-catalog-context">${contextField}${outputField}</div>`:'';
   return `<li class="credential-catalog-row" data-catalog-row${metadata}><button type="button" class="credential-catalog-grip" data-catalog-grip aria-label="拖动排序，也可以按 ↑ ↓ 移动">${credentialGlyph('grip',14)}</button><span class="credential-input is-plain"><input class="credential-mono" data-catalog-field="id" value="${escapeHTML(model.id||'')}" placeholder="模型 ID，如 gpt-5.5" aria-label="模型 ID" autocomplete="off" spellcheck="false"></span><span class="credential-input is-plain"><input data-catalog-field="name" value="${escapeHTML(model.name||'')}" placeholder="显示名称（可选）" aria-label="显示名称" autocomplete="off"></span><button type="button" class="credential-btn ghost icon danger credential-ink" data-catalog-act="remove" aria-label="移除模型">${credentialGlyph('trash',14)}</button>${credentialCatalogEffortHTML(model,engine)}${context}</li>`;
 }
 function credentialCatalogCopy(mode,kind){
@@ -286,7 +357,7 @@ function credentialCatalogHTML(kind,user,{runnerLogin=false,label='模型目录'
     <div class="credential-catalog-body" data-catalog-body>
     <div class="credential-catalog-head"><div>${label?`<b>${escapeHTML(label)}</b>`:''}<small data-catalog-count>${credentialCatalogCountText(models.length)}</small></div><div>${runnerLogin?'':'<button type="button" class="credential-btn secondary credential-ink" data-catalog-act="connection">测试连接</button>'}<button type="button" class="credential-btn secondary credential-ink" data-catalog-act="probe">${credentialGlyph('download',14)}<span>获取可用模型</span></button><button type="button" class="credential-btn secondary credential-ink" data-catalog-act="add"><span class="credential-turn">${credentialGlyph('plus',14)}</span><span>添加模型</span></button></div></div>
     <div class="credential-catalog-probe" data-catalog-probe hidden></div>
-    <ol class="credential-catalog-list" data-catalog-list${empty?' hidden':''}>${models.map(model=>credentialCatalogRowHTML(model,kind.models.engine,!runnerLogin&&kind.models.engine==='codex')).join('')}</ol>
+    <ol class="credential-catalog-list" data-catalog-list${empty?' hidden':''}>${models.map(model=>credentialCatalogRowHTML(model,kind.models.engine,!runnerLogin)).join('')}</ol>
     <div class="credential-catalog-empty" data-catalog-empty${empty?'':' hidden'}>${credentialGlyph('layers',16)}<div><b data-catalog-empty-title>${escapeHTML(copy.title)}</b><small data-catalog-empty-detail>${credentialCatalogDetailHTML(mode,kind,protocol)}</small></div></div>
     <div class="credential-catalog-foot" data-catalog-foot${empty?' hidden':''}><button type="button" class="credential-btn link credential-ink" data-catalog-act="reset">${credentialGlyph('undo',13)}<span>恢复默认</span></button><small data-catalog-reset-note>${escapeHTML(copy.reset)}</small></div>
     </div>
@@ -308,6 +379,11 @@ function credentialCatalogRowModel(row){
   if(context){
     delete model.contextWindow;
     if(context.value!=='')model.contextWindow=Number(context.value);
+  }
+  const maxOutput=row.querySelector('[data-catalog-field="maxOutputTokens"]');
+  if(maxOutput){
+    delete model.maxOutputTokens;
+    if(maxOutput.value!=='')model.maxOutputTokens=Number(maxOutput.value);
   }
   return model;
 }
@@ -357,7 +433,7 @@ function resetCredentialCatalog(row){
 }
 function addCredentialCatalogRow(catalog,model={}){
   const list=catalog.querySelector('[data-catalog-list]');
-  list.insertAdjacentHTML('beforeend',credentialCatalogRowHTML(model,catalog.dataset.catalogEngine,catalog.dataset.catalogMode!=='runner'&&catalog.dataset.catalogEngine==='codex'));
+  list.insertAdjacentHTML('beforeend',credentialCatalogRowHTML(model,catalog.dataset.catalogEngine,catalog.dataset.catalogMode!=='runner'));
   const row=list.lastElementChild;
   hydrateCredentialIcons(row);
   credentialCatalogChanged(catalog);
@@ -425,16 +501,21 @@ function closeCredentialCatalogProbe(catalog){
   catalog.probeToken=(catalog.probeToken||0)+1;catalog.probe=null;
   panel.hidden=true;panel.innerHTML='';
 }
-function requestCredentialProbe(kind,{secret='',baseUrl,protocol,authMode,environment,connectOnly=false}){
+function requestCredentialProbe(kind,{secret='',baseUrl,protocol,authMode,environment,connectOnly=false,model='',verifyChat=false}){
   return api(`/api/users/${state.currentUser.id}/cli-models/probe`,{method:'POST',body:JSON.stringify({
     engine:kind.models.engine,apiKey:secret,baseUrl,protocol,claudeCodeAuthMode:authMode,
-    environment:environment===CODEBUDDY_SITE_UNSELECTED?undefined:environment,...(connectOnly?{connectOnly:true}:{})
+    environment:environment===CODEBUDDY_SITE_UNSELECTED?undefined:environment,
+    ...(model?{model}:{}),...(verifyChat?{verifyChat:true}:{}),...(connectOnly?{connectOnly:true}:{})
   }),silent:true});
 }
 async function probeCredentialCatalog(row,catalog,button,connectOnly=false){
   const kind=credentialKind(row.dataset.credentialRow),form=row.querySelector('.credential-editor-form'),panel=catalog.querySelector('[data-catalog-probe]');
   const extra=form?.querySelector('input[name="baseUrl"], input[name="extra"]'),secret=form?.querySelector('[name="secret"]')?.value.trim()||'',protocol=form?.querySelector('select[name="protocol"]')?.value,environment=form?.querySelector('select[name="extra"]')?.value;
   const authMode=form?.querySelector('select[name="authMode"]')?.value;
+  // A completion can only be attributed to this endpoint when the catalog
+  // belongs to it. Otherwise let the server list models instead.
+  const catalogMatchesSource=!extra||credentialCatalogSource(extra.value)===catalog.dataset.catalogSource||credentialCatalogDirty(catalog);
+  const model=connectOnly&&catalogMatchesSource?(readCredentialCatalog(catalog)[0]?.id||''):'';
   const extraError=extra?(extra.name==='baseUrl'?credentialBaseURLError(extra.value,environment):credentialExtraError(kind,extra.value,protocol)):'';
   if(extraError){toast(extraError,'err');extra.focus();return}
   const token=(catalog.probeToken||0)+1;catalog.probeToken=token;catalog.probe=null;
@@ -445,7 +526,7 @@ async function probeCredentialCatalog(row,catalog,button,connectOnly=false){
   const started=performance.now();
   let result;
   try{
-    result=catalog.probeModels?await catalog.probeModels():await requestCredentialProbe(kind,{secret,baseUrl:extra?.value.trim(),protocol,authMode,environment,connectOnly});
+    result=catalog.probeModels?await catalog.probeModels():await requestCredentialProbe(kind,{secret,baseUrl:extra?.value.trim(),protocol,authMode,environment,connectOnly,model});
   }
   catch(err){result={error:err.message}}
   finally{setCredentialButtonBusy(button,'')}
@@ -458,12 +539,15 @@ async function probeCredentialCatalog(row,catalog,button,connectOnly=false){
     const checkSource=result?.code==='credential_rejected'?`<button type="button" class="credential-btn ghost credential-ink" data-catalog-act="credential-source">${extra?.value.trim()?lfT('检查网关','Check gateway'):lfT('检查签发站点','Check issuing site')}</button>`:'';
     const actions=result?.error&&kind.key==='codeBuddyApiKey'
       ?`${checkSource}<button type="button" class="credential-btn secondary credential-ink" data-catalog-act="connection">${lfT('重试连接','Retry connection')}</button>`:'';
-    panel.innerHTML=`<div class="credential-catalog-probe-fail"><p class="credential-vline is-${tone}" role="status">${escapeHTML(detail)}</p><div>${actions}<button type="button" class="credential-btn ghost credential-ink" data-catalog-act="probe-close">关闭</button></div></div>`;
+    const hint=result?.hint?`<p class="credential-vline is-info">${escapeHTML(result.hint)}</p>`:'';
+    panel.innerHTML=`<div class="credential-catalog-probe-fail"><p class="credential-vline is-${tone}" role="status">${escapeHTML(detail)}</p>${hint}<div>${actions}<button type="button" class="credential-btn ghost credential-ink" data-catalog-act="probe-close">关闭</button></div></div>`;
     return;
   }
   if(result?.error||!result?.models?.length){
-    const hint=result?.code==='enterprise_catalog_unavailable'
-      ?`<p class="credential-vline is-info">${escapeHTML(lfT('平台服务器未能读取企业模型目录。可以点击「添加模型」手动输入模型 ID。','The platform server could not load the enterprise catalog. Use Add model to enter a model ID.'))}</p>`:'';
+    const hint=result?.hint
+      ?`<p class="credential-vline is-info">${escapeHTML(result.hint)}</p>`
+      :result?.code==='enterprise_catalog_unavailable'
+        ?`<p class="credential-vline is-info">${escapeHTML(lfT('平台服务器未能读取企业模型目录。可以点击「添加模型」手动输入模型 ID。','The platform server could not load the enterprise catalog. Use Add model to enter a model ID.'))}</p>`:'';
     panel.innerHTML=`<div class="credential-catalog-probe-fail"><p class="credential-vline is-err" role="alert">${credentialGlyph('alert',13)}${escapeHTML(result?.error||'服务没有返回可用模型')}</p>${hint}<div><button type="button" class="credential-btn ghost credential-ink" data-catalog-act="probe-close">关闭</button><button type="button" class="credential-btn secondary credential-ink" data-catalog-act="probe">${credentialGlyph('refresh',13)}<span>重试</span></button></div></div>`;
     hydrateCredentialIcons(panel);
     return;
@@ -500,13 +584,13 @@ function applyCredentialCatalogProbe(catalog){
       kept.add(id);
       if(picked.has(id)&&discovered.has(id)){
         const current=credentialCatalogRowModel(row),fresh=discovered.get(id);
-        row.outerHTML=credentialCatalogRowHTML({...current,...fresh,name:current.name,reasoningEfforts:current.reasoningEfforts},catalog.dataset.catalogEngine);
+        row.outerHTML=credentialCatalogRowHTML({...current,...fresh,name:current.name,reasoningEfforts:current.reasoningEfforts},catalog.dataset.catalogEngine,catalog.dataset.catalogMode!=='runner');
       }
     }
   });
   const added=probe.models.filter(model=>picked.has(model.id)&&!kept.has(model.id));
   const room=Math.max(0,CREDENTIAL_CATALOG_MAX-kept.size),list=catalog.querySelector('[data-catalog-list]');
-  list.insertAdjacentHTML('beforeend',credentialCatalogModels(added.slice(0,room)).map(model=>credentialCatalogRowHTML(model,catalog.dataset.catalogEngine)).join(''));
+  list.insertAdjacentHTML('beforeend',credentialCatalogModels(added.slice(0,room)).map(model=>credentialCatalogRowHTML(model,catalog.dataset.catalogEngine,catalog.dataset.catalogMode!=='runner')).join(''));
   hydrateCredentialIcons(list);
   closeCredentialCatalogProbe(catalog);
   credentialCatalogChanged(catalog);
@@ -549,7 +633,7 @@ function validateCredentialCatalog(catalog,models){
   toast(error.error,'err');
   const input=credentialCatalogFilledRows(catalog)[error.index]?.querySelector(`[data-catalog-field="${error.field||'id'}"]`);
   if(input){
-    const box=input.closest('.credential-input');
+    const box=input.closest('.credential-input')||input;
     box.classList.add('is-bad');
     box.classList.remove('is-shake');
     void box.offsetWidth;
@@ -640,6 +724,19 @@ function credentialExtraError(kind,value,protocol){
   const text=String(value||'').trim();
   if(!text&&kind.extra?.required?.(protocol))return '请填写 Base URL';
   return kind.extra?.url?credentialBaseURLError(text):'';
+}
+// A warning, not an error: Claude Code appends /v1/messages to ANTHROPIC_BASE_URL,
+// so a Base URL that already ends in /v1 really does produce /v1/v1/messages.
+// Blocking it would break gateways that legitimately publish the full path.
+function credentialExtraWarning(kind,value){
+  if(kind?.key!=='claudeCodeApiKey')return '';
+  const text=String(value||'').trim().replace(/\/+$/,'');
+  if(!text)return '';
+  try{
+    const url=new URL(text);
+    if(url.pathname.toLowerCase().endsWith('/v1'))return lfT('Claude Code 会自动把 /v1/messages 拼到 Base URL 后面，以 /v1 结尾会产生 /v1/v1/messages。请去掉 Base URL 末尾的 /v1。','Claude Code appends /v1/messages to the Base URL, so one ending in /v1 produces /v1/v1/messages. Remove the trailing /v1.');
+  }catch{}
+  return '';
 }
 function credentialExtraFieldOptions(kind,protocol,optionalNote=''){
   const field=kind.extra.byProtocol?.[protocol]||kind.extra;
@@ -792,9 +889,11 @@ function credentialEditorHTML(kind,user){
   const extraStored=kind.extra?credentialValue(user,kind.extra.name):'';
   const extraValue=kind.extra?credentialExtraValue(kind,extraStored):'';
   const protocolValue=credentialProtocol(kind,user);
+  const extraError=kind.extra?credentialExtraError(kind,extraValue,protocolValue):'';
+  const extraWarning=kind.extra?credentialExtraWarning(kind,extraValue):'';
   const extraField=!kind.extra?''
     :kind.extra.options?credentialSelectFieldHTML(kind,extraStored)
-    :credentialFieldHTML({label:kind.extra.label,...credentialExtraFieldOptions(kind,protocolValue,'留空使用官方地址'),name:'extra',type:kind.extra.url?'url':'text',value:extraValue,hint:null});
+    :credentialFieldHTML({label:kind.extra.label,...credentialExtraFieldOptions(kind,protocolValue,'留空使用官方地址'),name:'extra',type:kind.extra.url?'url':'text',value:extraValue,hint:extraError||extraWarning||'',hintTone:extraError?'err':extraWarning?'warn':''});
   const protocolField=kind.protocol?credentialProtocolHTML(kind,protocolValue):'';
   const authMode=credentialAuthMode(kind,user);
   const legacy=!!(kind.extra?.options&&codeBuddyEnvironmentLegacy(user[kind.extra.name]));
@@ -1177,6 +1276,11 @@ function resetCredentialEditor(row){
     protocol.value=form.dataset.originalProtocol||'';
     refreshCredentialProtocolField(form,credentialKind(row.dataset.credentialRow),protocol.value);
   }
+  if(extra&&extra.tagName!=='SELECT'){
+    const kind=credentialKind(row.dataset.credentialRow);
+    const extraError=credentialExtraError(kind,extra.value,protocol?.value),extraWarning=credentialExtraWarning(kind,extra.value);
+    setCredentialHint(form,'extra',extraError||extraWarning||'',extraError?'err':extraWarning?'warn':'');
+  }
   const authMode=form.querySelector('select[name="authMode"]');if(authMode)authMode.value=form.dataset.originalAuthMode;
   resetCredentialCatalog(row);
   if(row.dataset.credentialRow==='gitToken'){
@@ -1425,6 +1529,13 @@ function bindCredentialPanel(panel){
       const error=credentialSecretError(kind,secret,authMode),warning=credentialSecretWarning(kind,secret,baseUrl);
       setCredentialHint(form,'secret',error||warning||(kind.key==='gitToken'?GIT_TOKEN_REPLACE_HINT:kind.hint||''),error?'err':warning?'warn':'');
     }
+    if(['extra','protocol'].includes(event.target.name)){
+      const kind=credentialKind(form.closest('[data-credential-row]').dataset.credentialRow);
+      if(kind?.extra&&!kind.extra.options){
+        const extraError=credentialExtraError(kind,form.querySelector('[name="extra"]')?.value,form.querySelector('select[name="protocol"]')?.value),extraWarning=credentialExtraWarning(kind,form.querySelector('[name="extra"]')?.value);
+        setCredentialHint(form,'extra',extraError||extraWarning||'',extraError?'err':extraWarning?'warn':'');
+      }
+    }
     if(event.target.name==='baseUrl'||editionChanged){
       const error=credentialBaseURLError(form.querySelector('[name="baseUrl"]')?.value,form.querySelector('select[name="extra"]')?.value);setCredentialHint(form,'baseUrl',error,error?'err':'');
     }
@@ -1538,9 +1649,11 @@ function credentialWizardStepTwoHTML(kind){
   const validity=credentialWizardValid();
   const {text:secretHint,tone:secretTone}=credentialWizardSecretHint(kind,wizard,validity);
   const secretField=credentialFieldHTML({label:github?'个人访问令牌（PAT）':kind.secretLabel||kind.short,name:'secret',id:'credentialWizardSecret',placeholder:kind.placeholder,hint:secretHint,hintTone:secretTone});
+  const extraError=kind.extra?credentialExtraError(kind,wizard.extra,wizard.protocol):'';
+  const extraWarning=kind.extra?credentialExtraWarning(kind,wizard.extra):'';
   const extraField=!kind.extra?''
     :kind.extra.options?credentialSelectFieldHTML(kind,wizard.extra)
-    :credentialFieldHTML({label:kind.extra.label,...credentialExtraFieldOptions(kind,wizard.protocol,'可选 · 留空使用官方地址'),name:'extra',type:kind.extra.url?'url':'text',value:wizard.extra,hint:''});
+    :credentialFieldHTML({label:kind.extra.label,...credentialExtraFieldOptions(kind,wizard.protocol,'可选 · 留空使用官方地址'),name:'extra',type:kind.extra.url?'url':'text',value:wizard.extra,hint:extraError||extraWarning||'',hintTone:extraError?'err':extraWarning?'warn':''});
   const protocolField=kind.protocol?credentialProtocolHTML(kind,wizard.protocol||credentialProtocol(kind,{})):'';
   // The network environment decides where the key comes from, so it is chosen first.
   const baseField=kind.baseURL?credentialBaseURLFieldHTML(wizard.baseUrl,wizard.extra):'';
@@ -1674,7 +1787,7 @@ function credentialWizardInput(event){
   wizard.connection=null;
   const valid=credentialWizardValid(),hint=credentialWizardSecretHint(kind,wizard,valid);
   setCredentialHint(pane,'secret',hint.text,hint.tone);
-  if(kind.extra&&!kind.extra.options){const extraError=credentialExtraError(kind,wizard.extra,wizard.protocol);setCredentialHint(pane,'extra',extraError,extraError?'err':'')}
+  if(kind.extra&&!kind.extra.options){const extraError=credentialExtraError(kind,wizard.extra,wizard.protocol),extraWarning=credentialExtraWarning(kind,wizard.extra);setCredentialHint(pane,'extra',extraError||extraWarning||'',extraError?'err':extraWarning?'warn':'')}
   if(input.name==='baseUrl'||input.name==='extra'&&kind.extra?.options)setCredentialHint(pane,'baseUrl',valid.baseError,valid.baseError?'err':'');
   if(valid.ok)kind.guide.forEach((_,index)=>markCredentialGuide(index));
   const next=$('#credentialWizard [data-wizard-next]');if(next)next.disabled=!valid.ok;
@@ -1688,7 +1801,9 @@ function paintCredentialWizardProbe(pane,wizard){
   button.textContent=probe&&!answer?lfT('测试中…','Testing…'):answer?.error?lfT('重试连接','Retry connection'):lfT('测试连接','Test connection');
   result.hidden=!probe;
   result.className='credential-vline '+(answer?.connected?'is-ok':answer?.error?'is-err':'is-info');
-  result.textContent=answer?.connected?lfT('连接成功','Connected'):answer?answer.error||lfT('尚未验证连接','Connection could not be verified'):lfT('正在测试连接…','Testing connection…');
+  const main=answer?.connected?lfT('连接成功','Connected'):answer?answer.error||lfT('尚未验证连接','Connection could not be verified'):lfT('正在测试连接…','Testing connection…');
+  const hint=String(answer?.hint||'').trim();
+  result.textContent=hint&&!main.includes(hint)?`${main} · ${hint}`:main;
   source.hidden=answer?.code!=='credential_rejected';
 }
 async function testCredentialWizardConnection(wizard,pane){
@@ -2559,6 +2674,7 @@ function renderUserProfilePopover() {
       </div>
       <div class="upp-divider"></div>
       ${themeSegmentHTML()}
+      ${langSegmentHTML()}
       ${versionRow}
       <div class="upp-footer">
         <button id="uppLoginBtn" class="button small primary upp-full-btn" type="button">通过账号登录</button>
@@ -2605,11 +2721,12 @@ function renderUserProfilePopover() {
         </div>
         <div class="upp-info-item">
           <span class="upp-label">认证方式</span>
-          <span class="upp-value">LoopForge 本地账号</span>
+          <span class="upp-value">Drydock 本地账号</span>
         </div>
       </div>
       <div class="upp-divider"></div>
       ${themeSegmentHTML()}
+      ${langSegmentHTML()}
       ${versionRow}
       <div class="upp-footer">
         <button id="uppLogoutBtn" class="button small ghost upp-btn-danger upp-full-btn" type="button" title="退出当前登录">退出登录</button>
@@ -2628,6 +2745,7 @@ function renderUserProfilePopover() {
     }
   }
   bindThemeSegment(popover);
+  bindLangSegment(popover);
   if (version && isPlatformAdmin()) renderAvailablePlatformRelease(popover);
 }
 
@@ -2686,6 +2804,35 @@ function bindThemeSegment(popover) {
     };
   });
   if (typeof renderThemeSegment === 'function') renderThemeSegment();
+}
+
+function langSegmentHTML() {
+  const current = typeof window.lfLang === 'function' ? window.lfLang() : (typeof document !== 'undefined' && document.documentElement?.dataset?.lang === 'en' ? 'en' : 'zh');
+  const label = typeof lfT === 'function' ? lfT('语言', 'Language') : '语言';
+  return `
+      <div class="upp-theme upp-lang">
+        <span class="upp-label" id="uppLangLabel">${label}</span>
+        <div class="upp-theme-seg upp-lang-seg" role="radiogroup" aria-labelledby="uppLangLabel" data-i18n-skip>
+          <button type="button" role="radio" data-upp-lang="zh" class="${current !== 'en' ? 'active' : ''}" aria-checked="${current !== 'en'}" tabindex="${current !== 'en' ? '0' : '-1'}">${current === 'en' ? 'ZH' : '中'}</button>
+          <button type="button" role="radio" data-upp-lang="en" class="${current === 'en' ? 'active' : ''}" aria-checked="${current === 'en'}" tabindex="${current === 'en' ? '0' : '-1'}">EN</button>
+        </div>
+      </div>`;
+}
+function bindLangSegment(popover) {
+  const seg = popover.querySelector('.upp-lang-seg');
+  if (!seg) return;
+  const buttons = [...seg.querySelectorAll('[data-upp-lang]')];
+  buttons.forEach((button, index) => {
+    button.onclick = () => { if (typeof window.lfSetLang === 'function') window.lfSetLang(button.dataset.uppLang); };
+    button.onkeydown = event => {
+      const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+      if (!step) return;
+      event.preventDefault();
+      const next = buttons[(index + step + buttons.length) % buttons.length];
+      next.focus();
+      next.click();
+    };
+  });
 }
 
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' && !window.__avatarErrBound) {
@@ -2757,7 +2904,7 @@ function renderDashboard(){
   const statCards=[
     {label:'需要介入',value:count(needMe.length),foot:'待审批、待确认结论、失败或已中断',color:'#c63c4b',filter:'attention'},
     {label:'待我确认',value:approvalItems().length,foot:'批准后才会继续跑',color:'#fbbf24',to:'approvals'},
-    {label:'正在推进',value:count(active.length),foot:'Agent 正在执行',color:'#5b8cff',filter:'active'},
+    {label:'正在推进',value:count(active.length),foot:'Agent 正在执行',color:'#1677ff',filter:'active'},
     {label:'已经完成',value:count(closed.length),foot:'本项目已闭环',color:'#34d399',filter:'closed'},
   ];
   const statsHost=$('#dashStats');

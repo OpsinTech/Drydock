@@ -16,9 +16,10 @@ import (
 func (e *Engine) WorkspacePreviewService(ctx context.Context, run domain.Run, req domain.WorkspacePreviewServiceRequest) (domain.WorkspacePreviewServiceState, error) {
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	if !e.foreignWorkspaceBind(run) && e.defaultExecutionRunner(run) == "" {
-		return e.localWorkspacePreviewService(ctx, run, req)
-	}
+	return e.RuntimeFor(run).PreviewService(ctx, run, req)
+}
+
+func (e *Engine) forwardWorkspacePreviewService(ctx context.Context, run domain.Run, req domain.WorkspacePreviewServiceRequest) (domain.WorkspacePreviewServiceState, error) {
 	var state domain.WorkspacePreviewServiceState
 	response, err := e.ForwardWorkspaceRequest(ctx, run, domain.RunnerWorkspaceRequest{
 		Operation: domain.RunnerWorkspaceOperationPreviewService, PreviewService: &req,

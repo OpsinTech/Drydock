@@ -67,6 +67,8 @@ func controlledBaseEnvironment(base []string) []string {
 		"GITHUB_TOKEN=",
 		"AGENTFLOW_MCP_CONFIG=",
 		"AGENTFLOW_BIN=",
+		"AGENTFLOW_RUNTIME_NODE_ID=",
+		"AGENTFLOW_NODE_ID=",
 		"GIT_CONFIG_COUNT=",
 		"GIT_CONFIG_KEY_",
 		"GIT_CONFIG_VALUE_",
@@ -512,6 +514,15 @@ func seatbeltProfileCommand(workspace string, requirements SandboxRequirements) 
 	// The cache is private to the host side even when a sandbox has access
 	// to the host's temporary directory.
 	b.WriteString(`(deny file-read* file-write* (regex #"^(/private)?/tmp/[.]loopforge-repository-cache-[0-9]+(/|$)"))` + "\n")
+	if cacheRoot := strings.TrimSpace(RepositoryCacheRoot()); cacheRoot != "" {
+		maskTarget := cacheRoot
+		if filepath.Base(filepath.Dir(cacheRoot)) == ".loopforge-repo-cache" {
+			maskTarget = filepath.Dir(cacheRoot)
+		}
+		for _, variant := range seatbeltPathVariants(maskTarget) {
+			fmt.Fprintf(&b, "(deny file-read* file-write* (subpath %s))\n", strconv.Quote(variant))
+		}
+	}
 	if gitTools, err := nativeGitToolsRoot(); err == nil {
 		for _, path := range seatbeltPathVariants(gitTools) {
 			fmt.Fprintf(&b, "(deny file-write* (subpath %s))\n", strconv.Quote(path))
@@ -698,6 +709,18 @@ func bwrapArgsCommand(workspace string, requirements SandboxRequirements) ([]str
 			args = append(args, "--bind", state.path, state.path)
 		} else if statErr != nil && !os.IsNotExist(statErr) {
 			return nil, statErr
+		}
+	}
+	if cacheRoot := strings.TrimSpace(RepositoryCacheRoot()); cacheRoot != "" {
+		maskTarget := cacheRoot
+		if filepath.Base(filepath.Dir(cacheRoot)) == ".loopforge-repo-cache" {
+			maskTarget = filepath.Dir(cacheRoot)
+		}
+		if absMask, err := filepath.Abs(maskTarget); err == nil {
+			if info, statErr := os.Stat(absMask); statErr == nil && info.IsDir() &&
+				absMask != root && !strings.HasPrefix(root, absMask+string(filepath.Separator)) {
+				args = append(args, "--tmpfs", absMask, "--remount-ro", absMask)
+			}
 		}
 	}
 	return append(args, "--"), nil

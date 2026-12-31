@@ -142,7 +142,7 @@ func shouldRetryFailedAttempt(node domain.WorkflowNode, attempt int, err error) 
 		errors.Is(err, errSOPArtifactWrite) || errors.Is(err, errNodeArtifactCommit) || isArtifactHandoffFailure(err) {
 		return false
 	}
-	if err != nil && (isMaxTurnsErr(err) || strings.Contains(err.Error(), "verification ") || runtime.IsCwdMountFailure(err)) {
+	if err != nil && (isMaxTurnsErr(err) || strings.Contains(err.Error(), "verification ") || runtime.IsCwdMountFailure(err) || strings.Contains(err.Error(), "exit status 126")) {
 		return false
 	}
 	return attempt < max(1, node.MaxAttempts)
@@ -465,12 +465,74 @@ func (e *Engine) finishAtReason(id string, generation int, status, msg string, r
 	if settledStatus == "succeeded" || settledStatus == "cancelled" {
 		e.observe(id, "", domain.TelemetryEvent{Category: "sandbox", Name: "sandbox.closed", Phase: "finish", Message: "run sandbox released"})
 		if settledStatus == "succeeded" && e.preview != nil {
-			if current, ok := e.repo.RunState(id); ok && e.preview.BeginFinalization(current) {
-				return
+			if current, ok := e.repo.RunState(id); ok {
+				if e.preview.BeginFinalization(current) {
+					return
+				}
+				// A prototype written without a preview contract still needs
+				// the workspace until its archive is queued.
+				if e.finalizeStaticPrototypeOnSettle(current) {
+					return
+				}
 			}
 		}
 		e.cleanupRunWorkspace(id)
 	}
+}
+
+// finalizeStaticPrototypeOnSettle queues the archive of a hand-written
+// prototype at run settle. It returns true while the workspace must stay
+// allocated for that archive.
+func (e *Engine) finalizeStaticPrototypeOnSettle(run domain.Run) bool {
+	if e.preview == nil || run.WorkflowSnapshot.Preview.Static() {
+		return false
+	}
+	if existing, ok := e.repo.PreviewByRun(run.ID); ok && existing.ActiveHold() {
+		// A node already queued the archive; keep the workspace until it ends.
+		return true
+	}
+	source, index, fingerprint, ok := e.staticPrototypeForRun(run)
+	if !ok {
+		return false
+	}
+	return e.preview.ArchiveStaticPreview(run, source, index, fingerprint)
+}
+
+// staticPrototypeForRun resolves the prototype of a run from the facts its
+// execution machine reported, falling back to a local workspace scan.
+func (e *Engine) staticPrototypeForRun(run domain.Run) (source, index, fingerprint string, ok bool) {
+	source, index, fingerprint, ok, _ = e.staticPrototypeForRunWithReason(run)
+	return source, index, fingerprint, ok
+}
+
+func (e *Engine) staticPrototypeForRunWithReason(run domain.Run) (source, index, fingerprint string, ok bool, unavailableReason string) {
+	if e.defaultExecutionRunner(run) != "" {
+		facts, reported := e.RunWorkspaceFacts(run.ID)
+		if !reported {
+			return "", "", "", false, "runner workspace facts have not been reported yet"
+		}
+		if facts.StaticPreviewSource == "" || facts.StaticPreviewIndex == "" {
+			return "", "", "", false, ""
+		}
+		return facts.StaticPreviewSource, facts.StaticPreviewIndex, facts.StaticPreviewFingerprint, true, ""
+	}
+	workspace, reason := e.LocalRunWorkspace(run)
+	if reason != "" || strings.TrimSpace(workspace) == "" {
+		reason = strings.TrimSpace(reason)
+		if reason == "" {
+			reason = "local workspace unavailable"
+		}
+		return "", "", "", false, reason
+	}
+	paths := make([]string, 0, len(run.Artifacts))
+	for _, artifact := range run.Artifacts {
+		paths = append(paths, artifact.Path)
+	}
+	proto, found := domain.DetectStaticHTMLPrototype(workspace, paths, run.RepositoryContexts())
+	if !found {
+		return "", "", "", false, ""
+	}
+	return proto.SourcePath, proto.IndexFile, proto.Fingerprint, true, ""
 }
 
 // hasActiveNode reports whether any node is still executing or waiting on a

@@ -12,7 +12,7 @@ import (
 	"agentflow/internal/runtime"
 )
 
-func (e *Engine) workspaceSandboxProfile(run domain.Run) (domain.SandboxProfile, runtime.SandboxResources, error) {
+func (e *Engine) workspaceSandboxSpec(run domain.Run) (*domain.RunnerSandboxSpec, error) {
 	spec := run.WorkflowSnapshot.SandboxSnapshot
 	if spec == nil {
 		id := strings.TrimSpace(run.WorkflowSnapshot.SandboxProfileID)
@@ -21,14 +21,22 @@ func (e *Engine) workspaceSandboxProfile(run domain.Run) (domain.SandboxProfile,
 		}
 		profile, ok := e.repo.WorkflowSandbox(id)
 		if !ok {
-			return profile, runtime.SandboxResources{}, fmt.Errorf("sandbox profile %q not found", id)
+			return nil, fmt.Errorf("sandbox profile %q not found", id)
 		}
 		var err error
 		if spec, err = resolveSandbox(profile); err != nil {
-			return profile, runtime.SandboxResources{}, err
+			return nil, err
 		}
 	}
 	if err := domain.ValidateFrozenSandbox(spec.Profile); err != nil {
+		return nil, err
+	}
+	return spec, nil
+}
+
+func (e *Engine) workspaceSandboxProfile(run domain.Run) (domain.SandboxProfile, runtime.SandboxResources, error) {
+	spec, err := e.workspaceSandboxSpec(run)
+	if err != nil {
 		return domain.SandboxProfile{}, runtime.SandboxResources{}, err
 	}
 	return spec.Profile, sandboxResourcesFromSnapshot(spec), nil
@@ -71,6 +79,9 @@ func (e *Engine) acquireConversationEnvironment(ctx context.Context, run domain.
 	}
 	credentials := e.resolveRunCredentials(run)
 	ctx = runtime.WithPrivilegedSandboxSetting(ctx, e.repo.PlatformRunnerPrivilegedSandbox)
+	if strings.TrimSpace(requirements.DependencyCacheScope) == "" {
+		requirements.DependencyCacheScope = strings.TrimSpace(run.ExecutionContext.ProjectID)
+	}
 	sb, err := e.sandboxes.AcquireRunIn(ctx, run.ID, workspaceRunID(run), profile, requirements, credentials, resources)
 	if err != nil {
 		return nil, err
@@ -310,6 +321,7 @@ func (e *Engine) EnsureWorkspaceReady(ctx context.Context, id string) (runtime.W
 	if err != nil {
 		return runtime.WorkspacePreparationStatus{Status: "failed", Error: err.Error(), Steps: []runtime.WorkspacePreparationStep{}}, err
 	}
+	env.interruptPrewarm()
 	env.nodeMu.Lock()
 	defer env.nodeMu.Unlock()
 	if current, ok := e.repo.RunState(id); ok {
@@ -415,6 +427,7 @@ func (e *Engine) HandlePreparedWorkspaceTerminal(ctx context.Context, run domain
 	if env.Driver() == domain.SandboxDriverDocker {
 		// Keep the readiness check and PTY launch on the same container. This
 		// caller may hold the run row, so it cannot wait for node preparation.
+		env.interruptPrewarm()
 		if !env.nodeMu.TryLock() {
 			return runtime.TerminalResult{}, repo.ErrWorkspaceInUse
 		}
@@ -441,6 +454,13 @@ func (e *Engine) TrustedWorkspaceRequest(id string, request domain.RunnerWorkspa
 }
 
 func (e *Engine) WorkspaceRemoteHost(run domain.Run) bool { return e.foreignWorkspaceBind(run) }
+func (e *Engine) WorkspaceRemoteHostAlive(run domain.Run) bool {
+	return e.foreignWorkspaceBind(run) && e.workspaceBlocked(run)
+}
+func (e *Engine) WorkspaceBindHost(run domain.Run) string {
+	host, _ := e.workspaceBind(run)
+	return host
+}
 func (e *Engine) ForwardWorkspaceRequest(ctx context.Context, run domain.Run, request domain.RunnerWorkspaceRequest) (domain.RunnerWorkspaceResponse, error) {
 	trusted, err := e.preparedWorkspaceRequest(run, request)
 	if err != nil {
@@ -526,6 +546,7 @@ func (e *Engine) recordNodeWorkspacePreparation(ctx context.Context, run domain.
 	}
 	// The receipt is read-modify-written; parallel branches no longer hold
 	// nodeMu while executing, so take it for the record itself.
+	env.interruptPrewarm()
 	env.nodeMu.Lock()
 	defer env.nodeMu.Unlock()
 	_, err := runtime.RecordWorkspacePreparation(ctx, env.sandbox, runtime.WorkspacePreparationWorkflow(run.WorkflowSnapshot), run.RepositoryContexts(), node.ID, output)

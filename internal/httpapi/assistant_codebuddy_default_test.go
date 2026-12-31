@@ -41,6 +41,7 @@ func TestNewCodeBuddyCredentialsRequireExplicitOfficialSite(t *testing.T) {
 }
 
 func TestCodeBuddyBaseURLSettingsAndCatalog(t *testing.T) {
+	allowLoopbackEgress(t)
 	const key = "ck_fixture_gateway"
 	const model = "fixture-flash"
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -116,6 +117,7 @@ printf '%s\n' '{"type":"result","result":"OK"}'
 	t.Setenv("AGENTFLOW_ASSISTANT_MODELS", "public-fixture")
 	for _, environment := range []string{domain.CodeBuddyCloudHosted, domain.CodeBuddySelfHosted} {
 		t.Run(environment, func(t *testing.T) {
+			allowLoopbackEgress(t)
 			service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer ck_enterprise_fixture" || r.Header.Get("X-Api-Key") != "ck_enterprise_fixture" {
 					t.Error("enterprise catalog request must use the enterprise key")
@@ -162,7 +164,7 @@ printf '%s\n' '{"type":"result","result":"OK"}'
 				t.Fatalf("enterprise catalog did not follow the published CLI models: %s", raw)
 			}
 			for suffix, want := range map[string]string{"/offline": "HTTP 503", "/denied": "credential_rejected", "/redirect": "HTTP 302"} {
-				raw := send(http.MethodPost, "/cli-models/probe", map[string]any{"engine": "codebuddy", "baseUrl": service.URL + suffix}, http.StatusOK, want)
+				raw := send(http.MethodPost, "/cli-models/probe", map[string]any{"engine": "codebuddy", "apiKey": "ck_enterprise_fixture", "baseUrl": service.URL + suffix}, http.StatusOK, want)
 				if strings.Contains(raw, "codewise-chat") || strings.Contains(raw, `"source":"official"`) {
 					t.Fatalf("failed enterprise discovery returned an official fallback: %s", raw)
 				}
@@ -189,6 +191,7 @@ printf '%s\n' '{"type":"result","result":"OK"}'
 }
 
 func TestCodeBuddyExplicitModelSurvivesEnterpriseDiscoveryOutage(t *testing.T) {
+	allowLoopbackEgress(t)
 	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/offline/v3/config":
@@ -278,7 +281,7 @@ func TestCodeBuddyEndpointTypeChangesDropInheritedURLs(t *testing.T) {
 		return []string{"official-model"}
 	}
 	t.Cleanup(func() { discoverCLIModels = oldDiscover })
-	probe := cvBRequest(t, f, http.MethodPost, path+"/cli-models/probe", map[string]any{"engine": "codebuddy", "environment": "ioa"}, true)
+	probe := cvBRequest(t, f, http.MethodPost, path+"/cli-models/probe", map[string]any{"engine": "codebuddy", "apiKey": "ck_edition_fixture", "environment": "ioa"}, true)
 	if probe.Code != http.StatusOK || !strings.Contains(probe.Body.String(), `"id":"official-model"`) {
 		t.Fatalf("probe inherited the enterprise endpoint: %s", probe.Body)
 	}
@@ -393,7 +396,7 @@ printf '%s\n' '{"type":"result","result":"OK"}'
 			if res.Code != http.StatusOK {
 				t.Fatalf("save enterprise credential: %d %s", res.Code, res.Body)
 			}
-			probe := map[string]any{"engine": "codebuddy", "environment": tc.environment}
+			probe := map[string]any{"engine": "codebuddy", "apiKey": "ck_international_fixture", "environment": tc.environment}
 			save := map[string]any{"codeBuddyInternetEnvironment": tc.environment}
 			if tc.explicitEmpty {
 				probe["baseUrl"], save["codeBuddyBaseUrl"] = "", ""

@@ -1,10 +1,13 @@
 package preview
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"log"
@@ -32,16 +35,24 @@ type Host interface {
 	AppendRunEvent(runID, typ, msg string)
 }
 
+type localWorkspaceHost interface {
+	LocalRunWorkspace(run domain.Run) (string, string)
+}
+
 type Service struct {
-	repo      Repository
-	store     Store
-	cfg       Config
-	host      Host
-	now       Clock
-	archiveMu sync.Mutex
-	archiving map[string]struct{}
-	routedMu  sync.Mutex
-	routed    map[string]bool
+	repo       Repository
+	store      Store
+	cfg        Config
+	host       Host
+	now        Clock
+	finalizeMu sync.Mutex
+	archiveMu  sync.Mutex
+	archiving  map[string]struct{}
+	// staticFingerprints remembers the prototype content last archived per run, so
+	// an unchanged prototype is not re-archived after every node.
+	staticFingerprints map[string]string
+	routedMu           sync.Mutex
+	routed             map[string]bool
 }
 
 func NewService(st Repository, store Store, cfg Config) *Service {
@@ -52,6 +63,17 @@ func NewService(st Repository, store Store, cfg Config) *Service {
 }
 
 func (s *Service) SetHost(h Host) { s.host = h }
+
+func (s *Service) localArchiveWorkspace(run domain.Run) (string, bool) {
+	if s.host == nil {
+		return "", false
+	}
+	if localHost, ok := s.host.(localWorkspaceHost); ok {
+		workspace, reason := localHost.LocalRunWorkspace(run)
+		return workspace, reason == "" && strings.TrimSpace(workspace) != ""
+	}
+	return s.host.RunWorkspace(run.ID), true
+}
 
 func (s *Service) Enabled() bool { return s != nil }
 
@@ -95,6 +117,18 @@ func (s *Service) beginFinalization(run domain.Run, fromBuild bool) bool {
 	if !contract.Static() {
 		return false
 	}
+	s.finalizeMu.Lock()
+	defer s.finalizeMu.Unlock()
+	runnerID := strings.TrimSpace(run.ExecutionContext.ExecutionRunnerID)
+	isRunner := runnerID != "" && run.ExecutionContext.ExecutionMode == domain.ExecutionModeRunner
+	localWorkspace := ""
+	if !isRunner && s.host != nil {
+		workspace, owned := s.localArchiveWorkspace(run)
+		if !owned {
+			return false
+		}
+		localWorkspace = workspace
+	}
 	source := run.BuiltPreviewSource()
 	if _, err := SanitizeRelPath(source); err != nil {
 		s.failNew(run, contract, err)
@@ -114,11 +148,11 @@ func (s *Service) beginFinalization(run domain.Run, fromBuild bool) bool {
 		SourcePath:    source,
 		EntryFile:     contract.Index(),
 		SPAFallback:   contract.SPAFallback,
-		OwnerRunnerID: strings.TrimSpace(run.ExecutionContext.ExecutionRunnerID),
+		OwnerRunnerID: runnerID,
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}
-	replacedKey := ""
+	baseStatus := ""
 	if existing, ok := s.repo.PreviewByRun(run.ID); ok {
 		switch existing.Status {
 		case domain.PreviewPending, domain.PreviewArchiving:
@@ -128,14 +162,19 @@ func (s *Service) beginFinalization(run domain.Run, fromBuild bool) bool {
 				return false
 			}
 		}
-		if existing.Status == domain.PreviewReady {
-			replacedKey = existing.StorageKey
-		}
+		baseStatus = existing.Status
 		preview = existing
+		if existing.Status == domain.PreviewReady && existing.StorageKey != "" {
+			preview.ReplacedStorageKey, preview.ReplacedPreviewJSON = marshalReplacedPreview(existing)
+		} else {
+			preview.ReplacedStorageKey = ""
+			preview.ReplacedPreviewJSON = ""
+		}
 		preview.Status = domain.PreviewPending
 		preview.SourcePath = source
 		preview.EntryFile = contract.Index()
 		preview.SPAFallback = contract.SPAFallback
+		preview.OwnerRunnerID = runnerID
 		preview.ErrorText = ""
 		preview.StorageKey = ""
 		preview.ContentSHA256 = ""
@@ -143,6 +182,7 @@ func (s *Service) beginFinalization(run domain.Run, fromBuild bool) bool {
 		preview.ExpandedSize = 0
 		preview.FileCount = 0
 		preview.UploadTokenHash = ""
+		preview.UploadExpiresAt = time.Time{}
 		preview.ArchiveLeaseUntil = time.Time{}
 		preview.CreatedAt = now
 		preview.UpdatedAt = now
@@ -155,34 +195,28 @@ func (s *Service) beginFinalization(run domain.Run, fromBuild bool) bool {
 		if facts, ok := s.host.RunWorkspaceFacts(run.ID); ok {
 			skip = !facts.Frontend
 		} else {
-			skip = s.shouldSkipNonFrontend(run, s.host.RunWorkspace(run.ID))
+			skip = s.shouldSkipNonFrontend(run, localWorkspace)
 		}
 		if skip {
 			s.Skip(run, "工作区没有前端工程，已跳过预览")
 			return false
 		}
 	}
-	if err := s.repo.PutPreview(preview); err != nil {
+	if err := s.commitPreview(preview, baseStatus); err != nil {
 		log.Printf("preview create %s: %v", run.ID, err)
 		return false
-	}
-	if replacedKey != "" && s.store != nil {
-		if n, err := s.repo.CountReadyStorageKey(replacedKey); err == nil && n == 0 {
-			if err := s.store.Delete(context.Background(), replacedKey); err != nil {
-				log.Printf("preview replace blob %s: %v", run.ID, err)
-			}
-		}
 	}
 	until := now.Add(s.cfg.FinalizationTimeout)
 	if err := s.repo.SetRunWorkspaceCleanupHold(run.ID, until); err != nil {
 		log.Printf("preview hold %s: %v", run.ID, err)
+		s.Fail(preview, err)
 		return false
 	}
 	s.event(run.ID, "preview.archive.queued", "preview finalizer queued for "+source)
 	if s.host == nil {
 		return true
 	}
-	if runnerID := strings.TrimSpace(run.ExecutionContext.ExecutionRunnerID); runnerID != "" && run.ExecutionContext.ExecutionMode == domain.ExecutionModeRunner {
+	if isRunner {
 		token, hash, err := newOpaqueToken()
 		if err != nil {
 			s.Fail(preview, err)
@@ -193,7 +227,7 @@ func (s *Service) beginFinalization(run domain.Run, fromBuild bool) bool {
 		preview.UploadMaxBytes = s.cfg.MaxCompressed
 		preview.UploadExpiresAt = until
 		preview.OwnerRunnerID = runnerID
-		if err := s.repo.PutPreview(preview); err != nil {
+		if err := s.commitPreview(preview, domain.PreviewPending); err != nil {
 			s.Fail(preview, err)
 			return false
 		}
@@ -219,6 +253,211 @@ func (s *Service) beginFinalization(run domain.Run, fromBuild bool) bool {
 	return true
 }
 
+// ArchiveStaticPreview publishes a hand-written HTML prototype that needs no
+// build step, so a design LOOP serves its page without a preview build node.
+// It returns true while the preview still holds the workspace.
+func (s *Service) ArchiveStaticPreview(run domain.Run, sourcePath, indexFile, fingerprint string) bool {
+	if !s.Enabled() || run.WorkflowSnapshot.Preview.Static() {
+		return false
+	}
+	s.finalizeMu.Lock()
+	defer s.finalizeMu.Unlock()
+	runnerID := strings.TrimSpace(run.ExecutionContext.ExecutionRunnerID)
+	isRunner := runnerID != "" && run.ExecutionContext.ExecutionMode == domain.ExecutionModeRunner
+	if !isRunner && s.host != nil {
+		if _, owned := s.localArchiveWorkspace(run); !owned {
+			return false
+		}
+	}
+	source, err := SanitizeSourcePath(sourcePath)
+	if err != nil {
+		return false
+	}
+	index, err := SanitizeRelPath(indexFile)
+	if err != nil {
+		return false
+	}
+	now := s.clock()
+	preview := domain.RunPreview{
+		ID:            domain.PreviewID(run.ID),
+		RunID:         run.ID,
+		ProjectID:     cmp.Or(strings.TrimSpace(run.ExecutionContext.ProjectID), strings.TrimSpace(run.WorkflowSnapshot.ProjectID)),
+		Kind:          domain.PreviewKindStatic,
+		Status:        domain.PreviewPending,
+		SourcePath:    source,
+		EntryFile:     index,
+		OwnerRunnerID: runnerID,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	baseStatus := ""
+	if existing, ok := s.repo.PreviewByRun(run.ID); ok {
+		switch existing.Status {
+		case domain.PreviewPending, domain.PreviewArchiving:
+			return existing.ActiveHold()
+		case domain.PreviewDeleted, domain.PreviewDeleting, domain.PreviewExpired:
+			// A deleted or expired preview stays gone; only an explicit run
+			// retry revives it through the normal finalizer.
+			return false
+		case domain.PreviewReady:
+			if fingerprint != "" && existing.SourcePath == source && existing.EntryFile == index && s.staticFingerprint(run.ID) == fingerprint {
+				return false
+			}
+		}
+		baseStatus = existing.Status
+		if existing.Status == domain.PreviewReady && existing.StorageKey != "" {
+			existing.ReplacedStorageKey, existing.ReplacedPreviewJSON = marshalReplacedPreview(existing)
+		} else {
+			existing.ReplacedStorageKey, existing.ReplacedPreviewJSON = "", ""
+		}
+		existing.Status = domain.PreviewPending
+		existing.Kind = domain.PreviewKindStatic
+		existing.SourcePath = source
+		existing.EntryFile = index
+		existing.SPAFallback = false
+		existing.OwnerRunnerID = runnerID
+		existing.StorageKey = ""
+		existing.ContentSHA256 = ""
+		existing.CompressedSize = 0
+		existing.ExpandedSize = 0
+		existing.FileCount = 0
+		existing.ErrorText = ""
+		existing.UploadTokenHash = ""
+		existing.UploadExpiresAt = time.Time{}
+		existing.ArchiveLeaseUntil = time.Time{}
+		existing.CreatedAt = now
+		existing.UpdatedAt = now
+		preview = existing
+	}
+	if err := s.commitPreview(preview, baseStatus); err != nil {
+		log.Printf("preview static create %s: %v", run.ID, err)
+		return false
+	}
+	s.rememberStaticFingerprint(run.ID, fingerprint)
+	// The archive reads the workspace, so hold it for this run even when the
+	// caller detected the prototype after a node rather than at settle time.
+	until := now.Add(s.cfg.FinalizationTimeout)
+	if err := s.repo.SetRunWorkspaceCleanupHold(run.ID, until); err != nil {
+		log.Printf("preview hold %s: %v", run.ID, err)
+		s.Fail(preview, err)
+		return false
+	}
+	s.event(run.ID, "preview.archive.queued", "preview finalizer queued for "+source)
+	if s.host == nil {
+		return true
+	}
+	if isRunner {
+		token, hash, err := newOpaqueToken()
+		if err != nil {
+			s.Fail(preview, err)
+			return false
+		}
+		preview.Status = domain.PreviewArchiving
+		preview.UploadTokenHash = hash
+		preview.UploadMaxBytes = s.cfg.MaxCompressed
+		preview.UploadExpiresAt = until
+		preview.OwnerRunnerID = runnerID
+		if err := s.commitPreview(preview, domain.PreviewPending); err != nil {
+			s.Fail(preview, err)
+			return false
+		}
+		spec := domain.RunnerPreviewArchiveSpec{
+			PreviewID:   preview.ID,
+			RunID:       run.ID,
+			SourcePath:  source,
+			IndexFile:   index,
+			MaxFiles:    s.cfg.MaxFiles,
+			MaxBytes:    s.cfg.MaxCompressed,
+			UploadURL:   "/runners/previews/" + preview.ID + "/content",
+			UploadToken: token,
+		}
+		if err := s.host.QueuePreviewArchive(run, spec); err != nil {
+			s.Fail(preview, err)
+			return false
+		}
+		s.event(run.ID, "preview.archive.started", "waiting for runner to archive "+source)
+		return true
+	}
+	go s.finalizeLocal(run, preview)
+	return true
+}
+
+func (s *Service) staticFingerprint(runID string) string {
+	s.archiveMu.Lock()
+	defer s.archiveMu.Unlock()
+	return s.staticFingerprints[runID]
+}
+
+func (s *Service) rememberStaticFingerprint(runID, fingerprint string) {
+	s.archiveMu.Lock()
+	defer s.archiveMu.Unlock()
+	if s.staticFingerprints == nil {
+		s.staticFingerprints = map[string]string{}
+	}
+	if fingerprint == "" {
+		delete(s.staticFingerprints, runID)
+		return
+	}
+	s.staticFingerprints[runID] = fingerprint
+}
+
+func (s *Service) clearStaticFingerprint(runID string) {
+	s.archiveMu.Lock()
+	defer s.archiveMu.Unlock()
+	delete(s.staticFingerprints, runID)
+}
+
+func marshalReplacedPreview(prev domain.RunPreview) (string, string) {
+	prev.ReplacedStorageKey = ""
+	prev.ReplacedPreviewJSON = ""
+	prev.UploadTokenHash = ""
+	prev.UploadExpiresAt = time.Time{}
+	prev.ArchiveLeaseUntil = time.Time{}
+	raw, err := json.Marshal(prev)
+	if err != nil {
+		return prev.StorageKey, ""
+	}
+	return prev.StorageKey, string(raw)
+}
+
+func (s *Service) deleteBlobIfUnreferenced(key string) {
+	if key == "" || s.store == nil {
+		return
+	}
+	if _, isDB := s.store.(*DBStore); isDB {
+		if _, err := s.repo.DeletePreviewBlobIfUnreferenced(key, ContentKey(key)); err != nil {
+			log.Printf("preview delete blob %s: %v", key, err)
+		}
+		return
+	}
+	if n, err := s.repo.CountReadyStorageKey(key); err == nil && n == 0 {
+		if delErr := s.store.Delete(context.Background(), key); delErr != nil {
+			log.Printf("preview delete blob %s: %v", key, delErr)
+		}
+	}
+}
+
+func (s *Service) commitPreview(preview domain.RunPreview, expectedStatus string) error {
+	if expectedStatus == "" {
+		ok, err := s.repo.CASPreviewIfStatus(preview)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return ErrPreviewGone
+		}
+		return nil
+	}
+	ok, err := s.repo.CASPreviewIfStatus(preview, expectedStatus)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrPreviewGone
+	}
+	return nil
+}
+
 func (s *Service) tryLocalArchive(id string) bool {
 	s.archiveMu.Lock()
 	defer s.archiveMu.Unlock()
@@ -241,9 +480,9 @@ func (s *Service) endLocalArchive(id string) {
 func (s *Service) finalizeLocal(run domain.Run, preview domain.RunPreview) {
 	ctx, cancel := context.WithTimeout(context.Background(), s.cfg.FinalizationTimeout)
 	defer cancel()
-	workspace := ""
-	if s.host != nil {
-		workspace = s.host.RunWorkspace(run.ID)
+	workspace, owned := s.localArchiveWorkspace(run)
+	if !owned {
+		return
 	}
 	if err := s.ArchiveLocal(ctx, run, preview, workspace); err != nil && !errors.Is(err, ErrPreviewBusy) && !errors.Is(err, ErrPreviewGone) {
 		s.Fail(preview, err)
@@ -282,13 +521,20 @@ func (s *Service) ArchiveLocal(ctx context.Context, run domain.Run, preview doma
 	}()
 	result, err := ArchiveDir(workspace, preview.SourcePath, preview.EntryFile, s.limits(), tmp)
 	if err != nil {
-		if !preview.HasRepositorySites() && s.skipIfNonFrontend(run, workspace, err) {
+		if run.WorkflowSnapshot.Preview.Static() && !preview.HasRepositorySites() && s.skipIfNonFrontend(run, workspace, err) {
 			return nil
 		}
 		return err
 	}
 	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 		return err
+	}
+	updated, err := s.repo.SetPreviewArchivingStorageKeyIfToken(preview.ID, result.StorageKey, preview.UploadTokenHash)
+	if err != nil {
+		return err
+	}
+	if !updated {
+		return ErrPreviewGone
 	}
 	if err := s.store.Put(ctx, result.StorageKey, tmp, result.CompressedSize, result.SHA256); err != nil {
 		return err
@@ -341,6 +587,13 @@ func (s *Service) AcceptUpload(ctx context.Context, previewID, runnerID, token s
 	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
+	updated, err := s.repo.SetPreviewArchivingStorageKeyIfToken(preview.ID, result.StorageKey, preview.UploadTokenHash)
+	if err != nil {
+		return err
+	}
+	if !updated {
+		return ErrPreviewGone
+	}
 	if err := s.store.Put(ctx, result.StorageKey, tmp, result.CompressedSize, result.SHA256); err != nil {
 		return err
 	}
@@ -359,8 +612,13 @@ func (s *Service) markReady(preview domain.RunPreview, result Result, run domain
 	if retention <= 0 || retention > MaxRetention {
 		retention = DefaultRetention
 	}
+	live, _ := s.repo.Preview(preview.ID)
+	oldKey := cmp.Or(live.ReplacedStorageKey, preview.ReplacedStorageKey)
+	expectedTokenHash := preview.UploadTokenHash
 	preview.Status = domain.PreviewReady
 	preview.StorageKey = result.StorageKey
+	preview.ReplacedStorageKey = ""
+	preview.ReplacedPreviewJSON = ""
 	preview.ContentSHA256 = result.SHA256
 	preview.CompressedSize = result.CompressedSize
 	preview.ExpandedSize = result.ExpandedSize
@@ -371,12 +629,16 @@ func (s *Service) markReady(preview domain.RunPreview, result Result, run domain
 	preview.ArchiveLeaseUntil = time.Time{}
 	preview.ExpiresAt = now.Add(retention)
 	preview.UpdatedAt = now
-	ok, err := s.repo.MarkPreviewReadyIfArchiving(preview)
+	ok, err := s.repo.MarkPreviewReadyIfArchivingWithToken(preview, expectedTokenHash)
 	if err != nil {
 		return err
 	}
 	if !ok {
+		s.deleteBlobIfUnreferenced(result.StorageKey)
 		return ErrPreviewGone
+	}
+	if oldKey != "" && oldKey != result.StorageKey {
+		s.deleteBlobIfUnreferenced(oldKey)
 	}
 	_ = s.repo.ClearRunWorkspaceCleanupHold(preview.RunID)
 	s.event(preview.RunID, "preview.archive.ready", "static preview ready")
@@ -438,34 +700,31 @@ func (s *Service) Skip(run domain.Run, reason string) {
 	if reason == "" {
 		reason = "工作区没有前端工程，已跳过预览"
 	}
+	s.clearStaticFingerprint(run.ID)
 	preview := domain.RunPreview{
 		ID:          domain.PreviewID(run.ID),
 		RunID:       run.ID,
 		ProjectID:   run.WorkflowSnapshot.ProjectID,
 		Kind:        contract.KindOrStatic(),
 		Status:      domain.PreviewSkipped,
-		SourcePath:  contract.SourcePath,
+		SourcePath:  contractSourcePath(contract),
 		EntryFile:   contract.Index(),
-		SPAFallback: contract.SPAFallback,
+		SPAFallback: contractSPAFallback(contract),
 		ErrorText:   reason,
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}
-	if existing, ok := s.repo.PreviewByRun(run.ID); ok {
-		switch existing.Status {
-		case domain.PreviewReady, domain.PreviewSkipped, domain.PreviewDeleted, domain.PreviewDeleting, domain.PreviewExpired:
-			return
-		}
-		preview = existing
-		preview.Status = domain.PreviewSkipped
-		preview.ErrorText = reason
-		preview.UploadTokenHash = ""
-		preview.ArchiveLeaseUntil = time.Time{}
-		preview.UpdatedAt = now
-	}
-	if err := s.repo.PutPreview(preview); err != nil {
+	oldKey, replacedKey, ok, err := s.repo.SkipPreviewIfOpen(preview)
+	if err != nil {
 		log.Printf("preview skip %s: %v", run.ID, err)
 		return
+	}
+	if !ok {
+		return
+	}
+	s.deleteBlobIfUnreferenced(oldKey)
+	if replacedKey != "" && replacedKey != oldKey {
+		s.deleteBlobIfUnreferenced(replacedKey)
 	}
 	_ = s.repo.ClearRunWorkspaceCleanupHold(preview.RunID)
 	if s.host != nil {
@@ -478,14 +737,46 @@ func (s *Service) Fail(preview domain.RunPreview, err error) {
 	if err == nil || errors.Is(err, ErrPreviewBusy) || errors.Is(err, ErrPreviewGone) {
 		return
 	}
+	s.clearStaticFingerprint(preview.RunID)
+	live, exists := s.repo.Preview(preview.ID)
+	if !exists || (live.Status != domain.PreviewPending && live.Status != domain.PreviewArchiving) {
+		return
+	}
+	newKey := live.StorageKey
+	if live.ReplacedPreviewJSON != "" {
+		var restored domain.RunPreview
+		if json.Unmarshal([]byte(live.ReplacedPreviewJSON), &restored) == nil && restored.Status == domain.PreviewReady && restored.StorageKey != "" {
+			restoredOK, putErr := s.repo.RestorePreviewIfOpen(live.ID, restored, s.clock())
+			if putErr != nil {
+				log.Printf("preview restore %s: %v", preview.ID, putErr)
+				return
+			}
+			if !restoredOK {
+				return
+			}
+			if newKey != "" && newKey != restored.StorageKey {
+				s.deleteBlobIfUnreferenced(newKey)
+			}
+			_ = s.repo.ClearRunWorkspaceCleanupHold(preview.RunID)
+			s.event(preview.RunID, "preview.archive.failed", clipPreviewError(err.Error()))
+			if s.host != nil {
+				s.host.ReleaseWorkspace(preview.RunID)
+			}
+			return
+		}
+	}
 	msg := clipPreviewError(err.Error())
-	ok, putErr := s.repo.FailPreviewIfOpen(preview.ID, msg, s.clock())
+	ok, putErr := s.repo.FailPreviewIfOpen(live.ID, msg, s.clock())
 	if putErr != nil {
 		log.Printf("preview fail persist %s: %v", preview.ID, putErr)
 		return
 	}
 	if !ok {
 		return
+	}
+	s.deleteBlobIfUnreferenced(newKey)
+	if live.ReplacedStorageKey != "" && live.ReplacedStorageKey != newKey {
+		s.deleteBlobIfUnreferenced(live.ReplacedStorageKey)
 	}
 	_ = s.repo.ClearRunWorkspaceCleanupHold(preview.RunID)
 	s.event(preview.RunID, "preview.archive.failed", msg)
@@ -497,7 +788,7 @@ func (s *Service) Fail(preview domain.RunPreview, err error) {
 func (s *Service) failNew(run domain.Run, contract *domain.PreviewContract, err error) {
 	preview := domain.RunPreview{
 		ID: domain.PreviewID(run.ID), RunID: run.ID, ProjectID: run.WorkflowSnapshot.ProjectID,
-		Kind: contract.KindOrStatic(), Status: domain.PreviewFailed, SourcePath: contract.SourcePath,
+		Kind: contract.KindOrStatic(), Status: domain.PreviewFailed, SourcePath: contractSourcePath(contract),
 		EntryFile: contract.Index(), ErrorText: clipPreviewError(err.Error()),
 		CreatedAt: s.clock(), UpdatedAt: s.clock(),
 	}
@@ -505,13 +796,37 @@ func (s *Service) failNew(run domain.Run, contract *domain.PreviewContract, err 
 	s.event(run.ID, "preview.archive.failed", preview.ErrorText)
 }
 
+func contractSourcePath(contract *domain.PreviewContract) string {
+	if contract == nil {
+		return ""
+	}
+	return contract.SourcePath
+}
+
+func contractSPAFallback(contract *domain.PreviewContract) bool {
+	return contract != nil && contract.SPAFallback
+}
+
 func (s *Service) OnArchiveTaskCompleted(task domain.RunnerTask) {
-	if task.Action != domain.RunnerTaskActionArchivePreview {
+	if task.Action != domain.RunnerTaskActionArchivePreview || task.Status == domain.RunnerTaskCanceled {
 		return
 	}
 	preview, ok := s.repo.PreviewByRun(task.RunID)
 	if !ok {
 		return
+	}
+	if task.PreviewArchive != nil {
+		if task.PreviewArchive.PreviewID != "" && task.PreviewArchive.PreviewID != preview.ID {
+			return
+		}
+		if task.PreviewArchive.UploadToken != "" && preview.UploadTokenHash != "" && !tokenHashEqual(task.PreviewArchive.UploadToken, preview.UploadTokenHash) {
+			return
+		}
+	}
+	if preview.UploadTokenHash != "" {
+		if task.PreviewArchive == nil || task.PreviewArchive.UploadToken == "" || !tokenHashEqual(task.PreviewArchive.UploadToken, preview.UploadTokenHash) {
+			return
+		}
 	}
 	if preview.Status == domain.PreviewReady {
 		_ = s.repo.ClearRunWorkspaceCleanupHold(preview.RunID)
@@ -563,8 +878,17 @@ func (s *Service) reconcileOne(preview domain.RunPreview, now time.Time) {
 	if s.host == nil {
 		return
 	}
-	workspace := s.host.RunWorkspace(run.ID)
-	if err := s.ArchiveLocal(context.Background(), run, preview, workspace); err != nil {
+	workspace, owned := s.localArchiveWorkspace(run)
+	if !owned {
+		return
+	}
+	timeout := s.cfg.FinalizationTimeout
+	if timeout <= 0 {
+		timeout = DefaultFinalizeAfter
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if err := s.ArchiveLocal(ctx, run, preview, workspace); err != nil {
 		if errors.Is(err, ErrPreviewBusy) || errors.Is(err, ErrPreviewGone) {
 			return
 		}
@@ -573,17 +897,15 @@ func (s *Service) reconcileOne(preview domain.RunPreview, now time.Time) {
 }
 
 func (s *Service) expire(preview domain.RunPreview) {
-	preview.Status = domain.PreviewDeleting
-	preview.UpdatedAt = s.clock()
-	_ = s.repo.PutPreview(preview)
-	if preview.StorageKey != "" {
-		if n, err := s.repo.CountReadyStorageKey(preview.StorageKey); err == nil && n == 0 {
-			_ = s.store.Delete(context.Background(), preview.StorageKey)
-		}
+	s.clearStaticFingerprint(preview.RunID)
+	oldKey, replacedKey, ok, err := s.repo.ExpireReadyPreview(preview.ID, s.clock())
+	if err != nil || !ok {
+		return
 	}
-	preview.Status = domain.PreviewExpired
-	preview.StorageKey = ""
-	_ = s.repo.PutPreview(preview)
+	s.deleteBlobIfUnreferenced(oldKey)
+	if replacedKey != "" && replacedKey != oldKey {
+		s.deleteBlobIfUnreferenced(replacedKey)
+	}
 	s.event(preview.RunID, "preview.expired", "preview bundle expired")
 }
 
@@ -591,11 +913,59 @@ func (s *Service) sweepOrphans(now time.Time) {
 	_ = now
 }
 
+func serveablePreview(p domain.RunPreview) bool {
+	return p.Serveable() || (p.ActiveHold() && strings.TrimSpace(p.ReplacedPreviewJSON) != "")
+}
+
+// effectivePreview returns the preview document/bundle that should be served
+// for p. While a replacement archive is pending or archiving, p itself has no
+// StorageKey yet, so the previously ready snapshot in ReplacedPreviewJSON keeps
+// serving until the new archive becomes ready.
+func effectivePreview(p domain.RunPreview, now time.Time) (domain.RunPreview, bool) {
+	if p.Serveable() {
+		if !p.ExpiresAt.IsZero() && !p.ExpiresAt.After(now) {
+			return domain.RunPreview{}, false
+		}
+		return p, true
+	}
+	if !p.ActiveHold() {
+		return domain.RunPreview{}, false
+	}
+	raw := strings.TrimSpace(p.ReplacedPreviewJSON)
+	if raw == "" {
+		return domain.RunPreview{}, false
+	}
+	var replaced domain.RunPreview
+	if err := json.Unmarshal([]byte(raw), &replaced); err != nil || !replaced.Serveable() {
+		return domain.RunPreview{}, false
+	}
+	if !replaced.ExpiresAt.IsZero() && !replaced.ExpiresAt.After(now) {
+		return domain.RunPreview{}, false
+	}
+	// Keep the live row identity so sessions and access bookkeeping continue to
+	// point at the active preview row.
+	replaced.ID = p.ID
+	replaced.RunID = p.RunID
+	replaced.ProjectID = p.ProjectID
+	return replaced, true
+}
+
 func (s *Service) CreateSession(preview domain.RunPreview, req *http.Request, backendURL string) (domain.PreviewSession, string, error) {
-	if !preview.Serveable() {
+	return s.CreateSessionWithBackend(preview, req, backendURL, false)
+}
+
+// CreateSessionWithBackend creates a preview session. By default an empty
+// backendURL inherits the preview's persisted BackendURL; callers that want to
+// explicitly clear the backend (or pass "" from a request that already resolved
+// the effective URL) set explicit=true.
+func (s *Service) CreateSessionWithBackend(preview domain.RunPreview, req *http.Request, backendURL string, explicit bool) (domain.PreviewSession, string, error) {
+	effective, ok := effectivePreview(preview, s.clock())
+	if !ok {
 		return domain.PreviewSession{}, "", errors.New("preview is not ready")
 	}
-	if strings.TrimSpace(backendURL) == "" && strings.TrimSpace(preview.BackendURL) != "" {
+	preview = effective
+	backendURL = strings.TrimSpace(backendURL)
+	if !explicit && backendURL == "" {
 		backendURL = strings.TrimSpace(preview.BackendURL)
 	}
 	backendURL, err := domain.NormalizePreviewBackendURL(backendURL)
@@ -670,9 +1040,14 @@ func (s *Service) LookupSession(token string) (domain.PreviewSession, domain.Run
 		return domain.PreviewSession{}, domain.RunPreview{}, false
 	}
 	preview, ok := s.repo.Preview(session.PreviewID)
-	if !ok || !preview.Serveable() {
+	if !ok {
 		return domain.PreviewSession{}, domain.RunPreview{}, false
 	}
+	effective, ok := effectivePreview(preview, s.clock())
+	if !ok {
+		return domain.PreviewSession{}, domain.RunPreview{}, false
+	}
+	preview = effective
 	if _, runOK := s.repo.Run(preview.RunID); !runOK {
 		return domain.PreviewSession{}, domain.RunPreview{}, false
 	}
@@ -690,19 +1065,18 @@ func (s *Service) RevokeSession(id string) error {
 }
 
 func (s *Service) DeletePreview(preview domain.RunPreview) error {
-	preview.Status = domain.PreviewDeleting
-	if err := s.repo.PutPreview(preview); err != nil {
+	s.clearStaticFingerprint(preview.RunID)
+	oldKey, replacedKey, ok, err := s.repo.DeletePreviewAtomic(preview.ID)
+	if err != nil {
 		return err
 	}
-	if preview.StorageKey != "" {
-		if n, err := s.repo.CountReadyStorageKey(preview.StorageKey); err == nil && n == 0 {
-			_ = s.store.Delete(context.Background(), preview.StorageKey)
+	if ok {
+		s.deleteBlobIfUnreferenced(oldKey)
+		if replacedKey != "" && replacedKey != oldKey {
+			s.deleteBlobIfUnreferenced(replacedKey)
 		}
+		s.event(preview.RunID, "preview.deleted", "preview deleted")
 	}
-	if err := s.repo.DeletePreview(preview.ID); err != nil {
-		return err
-	}
-	s.event(preview.RunID, "preview.deleted", "preview deleted")
 	return nil
 }
 
@@ -727,18 +1101,21 @@ func (s *Service) PublicURL(token string, req *http.Request) string {
 }
 
 func (s *Service) publicOrigin(req *http.Request) (scheme, host string) {
-	scheme = s.cfg.PublicScheme
+	cfgScheme := strings.TrimSpace(s.cfg.PublicScheme)
+	cfgHost := strings.TrimSpace(s.cfg.PublicHost)
+	scheme = cfgScheme
 	if scheme == "" {
 		scheme = "https"
 	}
 	if req != nil {
-		if proto := strings.TrimSpace(req.Header.Get("X-Forwarded-Proto")); proto != "" {
-			scheme = strings.TrimSpace(strings.Split(proto, ",")[0])
-		} else if req.TLS == nil {
+		proto := strings.ToLower(strings.TrimSpace(strings.Split(req.Header.Get("X-Forwarded-Proto"), ",")[0]))
+		if proto == "http" || proto == "https" {
+			scheme = proto
+		} else if req.TLS == nil && cfgScheme == "" && cfgHost == "" {
 			scheme = "http"
 		}
 	}
-	host = strings.TrimSpace(s.cfg.PublicHost)
+	host = cfgHost
 	if host == "" && req != nil {
 		host = req.Host
 	}
@@ -769,7 +1146,7 @@ func hashToken(plain string) string {
 }
 
 func tokenHashEqual(plain, hash string) bool {
-	return hashToken(plain) == hash
+	return subtle.ConstantTimeCompare([]byte(hashToken(plain)), []byte(hash)) == 1
 }
 
 func clipPreviewError(msg string) string {

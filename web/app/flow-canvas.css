@@ -1,9 +1,9 @@
 /* Flow designer (流程设计). Scoped under #flowView; overrides legacy .flow-node/.canvas/.properties rules. */
 #flowView{
-  --fd-bg:#f6f7fb;--fd-canvas:#f3f5f9;--fd-surface:#fff;--fd-soft:#f2f4f8;--fd-hover:rgba(15,23,42,.045);
-  --fd-line:rgba(15,23,42,.09);--fd-line-2:rgba(15,23,42,.16);
-  --fd-ink:#0f172a;--fd-ink-2:#334155;--fd-ink-3:#64748b;--fd-ink-4:#94a3b8;
-  --fd-accent:79 107 255;--fd-ok:16 163 127;--fd-rj:229 72 77;--fd-warn:217 119 6;
+  --fd-bg:#f4f6fa;--fd-canvas:#eef2f8;--fd-surface:#ffffff;--fd-soft:#f2f5fa;--fd-hover:rgba(22,119,255,.05);
+  --fd-line:#e5eaf2;--fd-line-2:#d4dce8;
+  --fd-ink:#1d2129;--fd-ink-2:#4e5969;--fd-ink-3:#86909c;--fd-ink-4:#a9b2c0;
+  --fd-accent:22 119 255;--fd-ok:0 180 42;--fd-rj:245 63 63;--fd-warn:255 125 0;
   --fd-dot:rgba(15,23,42,.13);--fd-glass:rgba(255,255,255,.82);
   --fd-shadow-sm:0 1px 2px rgba(15,23,42,.06),0 2px 8px rgba(15,23,42,.05);
   --fd-shadow:0 4px 14px rgba(15,23,42,.08),0 1px 3px rgba(15,23,42,.06);
@@ -11,10 +11,10 @@
   --fd-ease:cubic-bezier(.2,.8,.2,1);
 }
 html[data-theme="dark"] #flowView{
-  --fd-bg:#0d1117;--fd-canvas:#0b0f15;--fd-surface:#151b24;--fd-soft:#1b2230;--fd-hover:rgba(255,255,255,.05);
-  --fd-line:rgba(255,255,255,.08);--fd-line-2:rgba(255,255,255,.15);
-  --fd-ink:#e6eaf2;--fd-ink-2:#c3cad6;--fd-ink-3:#8b95a7;--fd-ink-4:#5f6b7e;
-  --fd-accent:122 146 255;--fd-ok:52 199 154;--fd-rj:248 113 113;--fd-warn:245 166 35;
+  --fd-bg:#0f131a;--fd-canvas:#0b1017;--fd-surface:#161b24;--fd-soft:#1d2432;--fd-hover:rgba(255,255,255,.05);
+  --fd-line:#252e3d;--fd-line-2:#344156;
+  --fd-ink:#edf1f7;--fd-ink-2:#b8c2d1;--fd-ink-3:#8b96a8;--fd-ink-4:#5f6b7e;
+  --fd-accent:82 155 255;--fd-ok:35 195 67;--fd-rj:247 101 96;--fd-warn:255 154 46;
   --fd-dot:rgba(255,255,255,.09);--fd-glass:rgba(21,27,36,.82);
   --fd-shadow-sm:0 1px 2px rgba(0,0,0,.4);--fd-shadow:0 6px 18px rgba(0,0,0,.35);--fd-shadow-lg:0 20px 50px rgba(0,0,0,.5);
 }
@@ -36,6 +36,8 @@ html[data-theme="dark"] #flowView{
 #flowView .fd-btn.danger{color:rgb(var(--fd-rj))}
 #flowView .fd-btn.danger:hover:not(:disabled){background:rgb(var(--fd-rj) / .08);color:rgb(var(--fd-rj))}
 #flowView .fd-btn:focus-visible,#flowView .fd-icon-btn:focus-visible,#flowView .fd-switch:focus-visible{outline:2px solid rgb(var(--fd-accent) / .6);outline-offset:1px}
+#flowView .fd-back-btn{padding:0 8px;gap:4px;color:var(--fd-ink-3)}
+#flowView .fd-back-btn:hover:not(:disabled){color:var(--fd-ink)}
 #flowView .fd-icon-btn{display:inline-grid;place-items:center;width:30px;height:30px;padding:0;border:0;border-radius:7px;background:transparent;color:var(--fd-ink-3);cursor:pointer;flex:none;transition:background .15s,color .15s}
 #flowView .fd-icon-btn:hover:not(:disabled){background:var(--fd-hover);color:var(--fd-ink)}
 #flowView .fd-icon-btn:disabled{opacity:.35;cursor:default}
@@ -103,6 +105,9 @@ html[data-theme="dark"] #flowView{
 }
 @container fdhead (max-width:640px){
   #flowView .fd-meta{display:none}
+  #flowView .fd-back-sep{display:none}
+  #flowView .fd-back-btn .lbl{display:none}
+  #flowView .fd-back-btn{width:30px;padding:0}
   #flowView .fd-ident-tile{display:none}
   #flowView .fd-btn.save .lbl{display:none}
   #flowView .fd-btn.save{width:32px;padding:0}

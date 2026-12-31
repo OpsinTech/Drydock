@@ -4,14 +4,15 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"agentflow/internal/domain"
-	"github.com/klauspost/compress/zstd"
 )
 
 var (
@@ -22,16 +23,28 @@ var (
 // OpenDownload converts the stored bundle to ZIP without rebuilding the site
 // or depending on its workspace. Close removes the temporary download file.
 func (s *Service) OpenDownload(ctx context.Context, p domain.RunPreview) (io.ReadSeekCloser, error) {
-	if p.Status == domain.PreviewExpired || p.Status == domain.PreviewDeleted || p.Status == domain.PreviewDeleting ||
-		(!p.ExpiresAt.IsZero() && !p.ExpiresAt.After(s.clock())) {
+	if p.Status == domain.PreviewExpired || p.Status == domain.PreviewDeleted || p.Status == domain.PreviewDeleting {
 		return nil, ErrPreviewExpired
-	}
-	if !p.Serveable() {
-		return nil, ErrPreviewNotReady
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	effective, ok := effectivePreview(p, s.clock())
+	if !ok {
+		if p.Status == domain.PreviewReady && !p.ExpiresAt.IsZero() && !p.ExpiresAt.After(s.clock()) {
+			return nil, ErrPreviewExpired
+		}
+		if p.ActiveHold() {
+			var replaced domain.RunPreview
+			if strings.TrimSpace(p.ReplacedPreviewJSON) != "" {
+				if json.Unmarshal([]byte(p.ReplacedPreviewJSON), &replaced) == nil && replaced.Serveable() && !replaced.ExpiresAt.IsZero() && !replaced.ExpiresAt.After(s.clock()) {
+					return nil, ErrPreviewExpired
+				}
+			}
+		}
+		return nil, ErrPreviewNotReady
+	}
+	p = effective
 	src, obj, err := s.store.Open(ctx, bundleKey(p))
 	if err != nil {
 		return nil, err
@@ -53,7 +66,7 @@ func (s *Service) OpenDownload(ctx context.Context, p domain.RunPreview) (io.Rea
 		return nil, err
 	}
 	download := &previewDownload{File: file, dir: tmp, name: filepath.Base(file.Name())}
-	ok := false
+	ok = false
 	defer func() {
 		if !ok {
 			_ = download.Close()
@@ -85,15 +98,19 @@ func (f *previewDownload) Close() error {
 // writeDownloadZIP preserves original build files, including their relative
 // paths. Preview session scripts and backend settings are never injected.
 func writeDownloadZIP(ctx context.Context, src io.Reader, entryFile string, limits Limits, dst io.Writer) error {
-	dec, err := zstd.NewReader(&downloadReader{ctx, src}, zstd.WithDecoderConcurrency(1))
+	dec, err := newPreviewZstdDecoder(&downloadReader{ctx, src})
 	if err != nil {
 		return err
 	}
 	defer dec.Close()
-	tr := tar.NewReader(dec)
+	limited := io.LimitReader(dec, tarDecompressLimit(limits))
+	tr := tar.NewReader(limited)
 	zw := zip.NewWriter(dst)
 	seen := map[string]bool{}
-	var expanded int64
+	var (
+		headers  int
+		expanded int64
+	)
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -105,6 +122,13 @@ func writeDownloadZIP(ctx context.Context, src io.Reader, entryFile string, limi
 		if err != nil {
 			return err
 		}
+		headers++
+		if headers > tarHeaderLimit(limits) {
+			return fmt.Errorf("%w: too many tar headers", ErrLimitExceeded)
+		}
+		if hdr.Size < 0 {
+			return fmt.Errorf("%w: negative size %s", ErrUnsupportedEntry, hdr.Name)
+		}
 		name, skip, err := downloadEntryName(hdr)
 		if err != nil {
 			return err
@@ -115,11 +139,14 @@ func writeDownloadZIP(ctx context.Context, src io.Reader, entryFile string, limi
 		if seen[name] {
 			return fmt.Errorf("duplicate preview file %q", name)
 		}
-		if len(seen) >= limits.MaxFiles || hdr.Size > limits.MaxExpanded-expanded {
+		if len(seen) >= limits.MaxFiles {
 			return ErrLimitExceeded
 		}
+		expanded, err = addExpandedSize(expanded, hdr.Size, limits)
+		if err != nil {
+			return err
+		}
 		seen[name] = true
-		expanded += hdr.Size
 		if err := copyDownloadMember(ctx, zw, tr, name, hdr); err != nil {
 			return err
 		}
@@ -127,7 +154,7 @@ func writeDownloadZIP(ctx context.Context, src io.Reader, entryFile string, limi
 	if !seen[entryFile] {
 		return ErrMissingIndex
 	}
-	if _, err := io.Copy(io.Discard, &downloadReader{ctx, dec}); err != nil {
+	if _, err := io.Copy(io.Discard, &downloadReader{ctx, limited}); err != nil {
 		return err
 	}
 	return zw.Close()

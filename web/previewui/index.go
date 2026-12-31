@@ -35,7 +35,7 @@ var siteIndex = template.Must(template.New("preview sites").Funcs(template.FuncM
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>选择预览站点 · LoopForge</title>
+  <title>选择预览站点 · Drydock</title>
 {{presentation}}
 </head>
 <body>
@@ -43,11 +43,20 @@ var siteIndex = template.Must(template.New("preview sites").Funcs(template.FuncM
     <div class="site-picker-inner">
       <div class="site-picker-topbar">
         <div class="site-picker-brand">
-          <svg class="site-picker-logo" viewBox="0 0 64 64" width="20" height="20" aria-hidden="true">
-            <defs><linearGradient id="lfPreviewBrandGrad" x1="0" y1="8" x2="0" y2="58" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#3b8eea"/><stop offset="1" stop-color="#8b5cf6"/></linearGradient></defs>
-            <g fill="none" stroke="url(#lfPreviewBrandGrad)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 27 A11.5 11.5 0 0 1 33.5 27 V45"/><circle cx="43.5" cy="45" r="10"/></g>
+          <svg class="site-picker-logo" viewBox="0 0 36 36" width="20" height="20" fill="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="lfPreviewLogoBase" x1="4" y1="3" x2="32" y2="33" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#38bdf8"/><stop offset="48%" stop-color="#1677ff"/><stop offset="100%" stop-color="#0958d9"/></linearGradient>
+              <linearGradient id="lfPreviewLogoSheen" x1="6" y1="3" x2="26" y2="24" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#ffffff" stop-opacity="0.34"/><stop offset="100%" stop-color="#ffffff" stop-opacity="0"/></linearGradient>
+              <linearGradient id="lfPreviewLogoArc" x1="10" y1="12" x2="25" y2="26" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#ffffff"/><stop offset="100%" stop-color="#d6ecff"/></linearGradient>
+            </defs>
+            <rect x="2" y="2" width="32" height="32" rx="9" fill="url(#lfPreviewLogoBase)"/>
+            <path d="M2 11a9 9 0 0 1 9-9h14a9 9 0 0 1 9 9v3c-6.5 4.2-15.5 6.2-32 4.5V11Z" fill="url(#lfPreviewLogoSheen)"/>
+            <rect x="2.5" y="2.5" width="31" height="31" rx="8.5" stroke="#ffffff" stroke-opacity="0.24"/>
+            <path d="M12.4 25.4V11.4h4.2a7 7 0 0 1 0 14H12.4" stroke="#0b3d91" stroke-opacity="0.28" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" transform="translate(0 1.4)"/>
+            <path d="M12.4 25.4V11.4h4.2a7 7 0 0 1 0 14H12.4" stroke="url(#lfPreviewLogoArc)" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M26.2 7.2l.9 1.9 1.9.7-1.9.7-.9 1.9-.9-1.9-1.9-.7 1.9-.7.9-1.9Z" fill="#ffffff"/>
           </svg>
-          <span>LoopForge</span>
+          <span>Drydock</span>
           <em>多仓库前端预览</em>
         </div>
         <button type="button" class="site-theme-btn" data-site-theme-toggle aria-label="切换明暗主题" title="切换明暗主题">

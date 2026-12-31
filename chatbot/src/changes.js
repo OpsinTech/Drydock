@@ -10,6 +10,152 @@ import "../../web/app/git-ssh.js";
 
 const HUNK = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@ ?(.*)$/;
 
+// Git quotes path names containing non-ASCII bytes, control characters or
+// quotes with C-style escapes (`"\344\270\255\346\226\207.md"`, `"a\\b"`).
+// Decode them as UTF-8 bytes so Chinese and escaped paths stay usable.
+export function unquoteGitPath(raw) {
+  const value = String(raw ?? "").trim();
+  if (!value.startsWith('"') || !value.endsWith('"') || value.length < 2)
+    return value;
+  const body = value.slice(1, -1);
+  const bytes = [];
+  const escapes = {
+    a: 0x07,
+    b: 0x08,
+    t: 0x09,
+    n: 0x0a,
+    v: 0x0b,
+    f: 0x0c,
+    r: 0x0d,
+    '"': 0x22,
+    "\\": 0x5c,
+  };
+  for (let i = 0; i < body.length; i += 1) {
+    const char = body[i];
+    if (char !== "\\") {
+      // Raw text outside an escape sequence is already UTF-8 in JS strings.
+      const encoded = new TextEncoder().encode(char);
+      for (const byte of encoded) bytes.push(byte);
+      continue;
+    }
+    const next = body[i + 1];
+    if (next === undefined) {
+      bytes.push(0x5c);
+      break;
+    }
+    if (/[0-7]/.test(next)) {
+      const octal = body.slice(i + 1, i + 4);
+      if (!/^[0-7]{3}$/.test(octal)) {
+        bytes.push(0x5c);
+        continue;
+      }
+      bytes.push(parseInt(octal, 8) & 0xff);
+      i += 3;
+      continue;
+    }
+    if (next in escapes) {
+      bytes.push(escapes[next]);
+      i += 1;
+      continue;
+    }
+    bytes.push(0x5c);
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: false }).decode(
+      Uint8Array.from(bytes),
+    );
+  } catch {
+    return value.slice(1, -1);
+  }
+}
+
+// Parse a `diff --git <old> <new>` line, accounting for C-quoted paths that
+// contain spaces.
+function parseDiffGitLine(line) {
+  const rest = line.slice("diff --git ".length);
+  if (rest.startsWith('"')) {
+    const endOld = findQuoteEnd(rest, 0);
+    if (endOld > 0 && rest[endOld + 1] === " ") {
+      const oldRaw = rest.slice(0, endOld + 1);
+      const newRaw = rest.slice(endOld + 2);
+      return {
+        oldRaw,
+        newRaw,
+        oldPath: stripABPrefix(unquoteGitPath(oldRaw)),
+        newPath: stripABPrefix(unquoteGitPath(newRaw)),
+      };
+    }
+  }
+  // Unquoted old path may be followed by a quoted new path or neither is
+  // quoted; try unquoted split first when the new side starts with `"`.
+  if (rest.endsWith('"')) {
+    const quoteStart = rest.lastIndexOf(' "');
+    const fallback = quoteStart > 0 ? quoteStart : rest.lastIndexOf(' b"');
+    if (fallback > 0) {
+      const oldRaw = rest.slice(0, fallback);
+      const newRaw = rest.slice(fallback + 1);
+      return {
+        oldRaw,
+        newRaw,
+        oldPath: stripABPrefix(unquoteGitPath(oldRaw)),
+        newPath: stripABPrefix(unquoteGitPath(newRaw)),
+      };
+    }
+  }
+  const match = rest.match(/^("?(?:a\/)?[\s\S]+?) ("?b\/[\s\S]+)$/);
+  // Prefer the match anchored on ` b/` when available so paths with spaces
+  // still split at the right boundary.
+  const spaceIndex = findDiffSeparator(rest);
+  const oldRaw = spaceIndex >= 0 ? rest.slice(0, spaceIndex) : match?.[1] || "";
+  const newRaw = spaceIndex >= 0 ? rest.slice(spaceIndex + 1) : match?.[2] || "";
+  return {
+    oldRaw,
+    newRaw,
+    oldPath: stripABPrefix(unquoteGitPath(oldRaw)),
+    newPath: stripABPrefix(unquoteGitPath(newRaw)),
+  };
+}
+
+function findQuoteEnd(text, start) {
+  for (let i = start + 1; i < text.length; i += 1) {
+    if (text[i] === "\\") {
+      i += 1;
+      continue;
+    }
+    if (text[i] === '"') return i;
+  }
+  return -1;
+}
+
+function stripABPrefix(path) {
+  const value = String(path || "");
+  if (value === "/dev/null") return "";
+  return value.replace(/^[ab]\//, "");
+}
+
+// Multi-repo workspace diffs pass `--src-prefix=a/<label>/ --dst-prefix=b/<label>/`
+// so the `diff --git` line carries the repository label after `a/` and `b/`,
+// while `rename from`/`rename to` stay repository-relative. Re-attach whatever
+// label the `diff --git` path had so the resulting path still addresses the
+// workspace file (otherwise opening the renamed file 404s).
+function repoPrefixFromPath(diffPath, renamePath) {
+  const diff = String(diffPath || "");
+  const raw = String(renamePath || "");
+  if (!diff || !raw) return "";
+  if (diff === raw || diff.endsWith(`/${raw}`)) {
+    return diff.slice(0, diff.length - raw.length).replace(/\/$/, "");
+  }
+  return "";
+}
+
+function findDiffSeparator(rest) {
+  // Unquoted `a/... b/...` paths: the split is at ` b/` (with spaces allowed
+  // inside both sides). Fall back to the last space before `b/`.
+  const index = rest.lastIndexOf(" b/");
+  if (index > 0) return index;
+  return rest.indexOf(" ");
+}
+
 const STATUS = {
   A: { code: "A", label: "新增" },
   M: { code: "M", label: "修改" },
@@ -52,17 +198,29 @@ export function parseUnifiedDiff(text = "") {
   let oldNo = 0;
   let newNo = 0;
   const flush = () => {
-    if (file) files.push(file);
+    if (file) {
+      delete file._diffPath;
+      delete file._diffOldPath;
+      delete file._sawHunk;
+      delete file._sawFileHeaders;
+      delete file._hunkOpen;
+      files.push(file);
+    }
     file = null;
     hunk = null;
   };
   for (const line of String(text).replace(/\r\n/g, "\n").split("\n")) {
     if (line.startsWith("diff --git ")) {
       flush();
-      const match = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
+      const match = parseDiffGitLine(line);
       file = {
-        path: match ? match[2] : "",
-        oldPath: match ? match[1] : "",
+        path: match.newPath || "",
+        oldPath: match.oldPath || "",
+        _diffPath: match.newPath || match.oldPath || "",
+        _diffOldPath: match.oldPath || match.newPath || "",
+        _sawHunk: false,
+        _sawFileHeaders: false,
+        _hunkOpen: false,
         status: "M",
         binary: false,
         hunks: [],
@@ -72,42 +230,110 @@ export function parseUnifiedDiff(text = "") {
       continue;
     }
     if (!file) continue;
-    if (!line) continue;
-    if (line.startsWith("new file mode")) {
-      file.status = "A";
+    if (!line) {
+      if (file._hunkOpen && hunk && hunk.remainingOld <= 0 && hunk.remainingNew <= 0) {
+        hunk = null;
+        file._hunkOpen = false;
+      }
       continue;
     }
-    if (line.startsWith("deleted file mode")) {
-      file.status = "D";
-      continue;
-    }
-    if (line.startsWith("rename from ")) {
-      file.oldPath = line.slice(12).trim();
-      file.status = "R";
-      continue;
-    }
-    if (line.startsWith("rename to ")) {
-      file.path = line.slice(10).trim();
-      file.status = "R";
-      continue;
-    }
-    if (line.startsWith("Binary files ") || line.startsWith("GIT binary patch")) {
-      file.binary = true;
+    if (hunk && hunk.remainingOld <= 0 && hunk.remainingNew <= 0) {
       hunk = null;
-      continue;
+      file._hunkOpen = false;
     }
-    if (
-      line.startsWith("--- ") ||
-      line.startsWith("+++ ") ||
-      line.startsWith("index ") ||
-      line.startsWith("similarity index") ||
-      line.startsWith("old mode") ||
-      line.startsWith("new mode")
-    )
-      continue;
+    if (!file._sawHunk) {
+      if (!file._sawFileHeaders && line.startsWith("new file mode")) {
+        file.status = "A";
+        continue;
+      }
+      if (!file._sawFileHeaders && line.startsWith("deleted file mode")) {
+        file.status = "D";
+        continue;
+      }
+      if (!file._sawFileHeaders && line.startsWith("rename from ")) {
+        const name = unquoteGitPath(line.slice(12));
+        const oldStripped = stripABPrefix(name) || name;
+        const diffOld = file._diffOldPath || file.oldPath;
+        const prefix = repoPrefixFromPath(diffOld, oldStripped);
+        file.oldPath =
+          prefix && !oldStripped.startsWith(`${prefix}/`)
+            ? `${prefix}/${oldStripped}`
+            : oldStripped;
+        file.status = "R";
+        continue;
+      }
+      if (!file._sawFileHeaders && line.startsWith("rename to ")) {
+        const name = unquoteGitPath(line.slice(10));
+        const newStripped = stripABPrefix(name) || name;
+        const prefix =
+          repoPrefixFromPath(file._diffPath, newStripped) ||
+          repoPrefixFromPath(file._diffOldPath || file.oldPath, newStripped);
+        file.path =
+          prefix && !newStripped.startsWith(`${prefix}/`)
+            ? `${prefix}/${newStripped}`
+            : newStripped;
+        file.status = "R";
+        continue;
+      }
+      if (!file._sawFileHeaders && line.startsWith("copy from ")) {
+        const name = unquoteGitPath(line.slice(10));
+        const oldStripped = stripABPrefix(name) || name;
+        const diffOld = file._diffOldPath || file.oldPath;
+        const prefix = repoPrefixFromPath(diffOld, oldStripped);
+        file.oldPath =
+          prefix && !oldStripped.startsWith(`${prefix}/`)
+            ? `${prefix}/${oldStripped}`
+            : oldStripped;
+        file.status = "C";
+        continue;
+      }
+      if (!file._sawFileHeaders && line.startsWith("copy to ")) {
+        const name = unquoteGitPath(line.slice(8));
+        const newStripped = stripABPrefix(name) || name;
+        const prefix =
+          repoPrefixFromPath(file._diffPath, newStripped) ||
+          repoPrefixFromPath(file._diffOldPath || file.oldPath, newStripped);
+        file.path =
+          prefix && !newStripped.startsWith(`${prefix}/`)
+            ? `${prefix}/${newStripped}`
+            : newStripped;
+        file.status = "C";
+        continue;
+      }
+      if (line.startsWith("Binary files ") || line.startsWith("GIT binary patch")) {
+        file.binary = true;
+        continue;
+      }
+      if (line.startsWith("--- ")) {
+        file._sawFileHeaders = true;
+        const value = unquoteGitPath(line.slice(4));
+        if (value !== "/dev/null") file.oldPath = stripABPrefix(value) || file.oldPath;
+        continue;
+      }
+      if (line.startsWith("+++ ")) {
+        file._sawFileHeaders = true;
+        const value = unquoteGitPath(line.slice(4));
+        if (value !== "/dev/null") file.path = stripABPrefix(value) || file.path;
+        continue;
+      }
+      if (
+        line.startsWith("index ") ||
+        line.startsWith("similarity index") ||
+        line.startsWith("old mode") ||
+        line.startsWith("new mode")
+      )
+        continue;
+    }
     const header = HUNK.exec(line);
     if (header) {
-      hunk = { header: line, section: (header[3] || "").trim(), lines: [] };
+      file._sawHunk = true;
+      file._hunkOpen = true;
+      hunk = { header: line, section: (header[3] || "").trim(), lines: [], remainingOld: 0, remainingNew: 0 };
+      const info = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+      if (info) {
+        hunk.remainingOld = info[2] === undefined ? 1 : Number(info[2]);
+        hunk.remainingNew = info[4] === undefined ? 1 : Number(info[4]);
+      }
       file.hunks.push(hunk);
       oldNo = Number(header[1]);
       newNo = Number(header[2]);
@@ -121,22 +347,27 @@ export function parseUnifiedDiff(text = "") {
       hunk.lines.push({ kind: "add", text: body, oldNo: 0, newNo });
       newNo += 1;
       file.additions += 1;
+      hunk.remainingNew = Math.max(0, hunk.remainingNew - 1);
       continue;
     }
     if (mark === "-") {
       hunk.lines.push({ kind: "del", text: body, oldNo, newNo: 0 });
       oldNo += 1;
       file.deletions += 1;
+      hunk.remainingOld = Math.max(0, hunk.remainingOld - 1);
       continue;
     }
     if (mark === " ") {
       hunk.lines.push({ kind: "ctx", text: body, oldNo, newNo });
       oldNo += 1;
       newNo += 1;
+      hunk.remainingOld = Math.max(0, hunk.remainingOld - 1);
+      hunk.remainingNew = Math.max(0, hunk.remainingNew - 1);
       continue;
     }
     // A line that is neither a hunk body nor a known header ends this hunk.
     hunk = null;
+    file._hunkOpen = false;
   }
   flush();
   return files;
@@ -171,17 +402,98 @@ export function addedFileDiff(path, content = "") {
   };
 }
 
+// Pair the contiguous deletion and addition runs of each hunk into side-by-side
+// rows. Context lines occupy both columns; a run without a partner leaves one
+// side blank. Hunk headers are preserved in place. `maxRows` caps the output so
+// a huge diff cannot lock the panel in Side-by-Side view.
+export function buildSideBySideRows(patch, maxRows = Infinity) {
+  const rows = [];
+  outer: for (const hunk of patch?.hunks || []) {
+    if (rows.length >= maxRows) break;
+    rows.push({ kind: "hunk", header: hunk.header, section: hunk.section });
+    if (rows.length >= maxRows) break;
+    const lines = hunk.lines || [];
+    for (let index = 0; index < lines.length; ) {
+      const line = lines[index];
+      if (line.kind === "ctx") {
+        rows.push({ kind: "ctx", left: line, right: line });
+        index += 1;
+        if (rows.length >= maxRows) break outer;
+        continue;
+      }
+      // Unified diffs always write the deletions of a run before its
+      // additions, so consume both runs instead of only the one that started
+      // the block; otherwise every replacement row pairs against a blank.
+      const dels = [], adds = [];
+      while (lines[index]?.kind === "del") {
+        dels.push(lines[index]);
+        index += 1;
+      }
+      while (lines[index]?.kind === "add") {
+        adds.push(lines[index]);
+        index += 1;
+      }
+      const count = Math.max(dels.length, adds.length);
+      for (let offset = 0; offset < count; offset += 1) {
+        const left = dels[offset] || null;
+        const right = adds[offset] || null;
+        rows.push({
+          kind: left && right ? "change" : left ? "del" : "add",
+          left,
+          right,
+        });
+        if (rows.length >= maxRows) break outer;
+      }
+    }
+  }
+  return rows;
+}
+
 // Workspace paths may carry a repository label prefix (multi-repo workspaces)
 // while `git diff` paths are always repository-relative.
-export function findPatch(files = [], path = "") {
-  const target = String(path || "").replace(/^\.\//, "");
-  if (!target) return null;
-  return (
-    files.find((file) => file.path === target) ||
-    files.find((file) => file.path && target.endsWith(`/${file.path}`)) ||
-    files.find((file) => file.path && file.path.endsWith(`/${target}`)) ||
-    null
+const normalizeComparePath = (value) =>
+  String(value || "").replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+|\/+$/g, "");
+
+function pathMatchesTarget(filePath, target) {
+  const file = normalizeComparePath(filePath);
+  const want = normalizeComparePath(target);
+  if (!file || !want) return false;
+  return file === want || want.endsWith(`/${file}`) || file.endsWith(`/${want}`);
+}
+
+function targetRepoPrefix(filePath, target) {
+  const file = normalizeComparePath(filePath);
+  const want = normalizeComparePath(target);
+  if (!file || !want) return "";
+  if (want === file) return "";
+  if (want.endsWith(`/${file}`)) return want.slice(0, -(file.length + 1));
+  if (file.endsWith(`/${want}`)) return file.slice(0, -(want.length + 1));
+  return "";
+}
+
+export function findPatch(files = [], path = "", { used = null, repository = "" } = {}) {
+  const want = normalizeComparePath(path);
+  if (!want) return null;
+  const candidates = files.filter(
+    (file) => file && file.path && !(used && used.has(file)),
   );
+  const exact = candidates.find(
+    (file) => normalizeComparePath(file.path) === want,
+  );
+  if (exact) return exact;
+  const suffixed = candidates.filter((file) =>
+    pathMatchesTarget(file.path, want),
+  );
+  if (!suffixed.length) return null;
+  const repo = normalizeComparePath(repository);
+  if (repo) {
+    const sameRepo = suffixed.find((file) => {
+      const prefix = targetRepoPrefix(file.path, want);
+      return prefix && (prefix === repo || prefix.endsWith(`/${repo}`));
+    });
+    if (sameRepo) return sameRepo;
+  }
+  return suffixed[0];
 }
 
 export function diffTotals(files = []) {
@@ -201,9 +513,15 @@ export function mergeChanges(changes = [], patches = []) {
   const files = [];
   for (const change of changes) {
     const state = changeState(change);
-    const patch = findPatch(patches, change.path);
+    const patch = findPatch(patches, change.path, {
+      used,
+      repository: change.repository,
+    });
     if (patch) used.add(patch);
     const { dir, name } = pathParts(change.path);
+    const untracked = Boolean(
+      `${change.index || " "}${change.worktree || " "}`.includes("?") && !patch,
+    );
     files.push({
       path: change.path,
       name,
@@ -214,7 +532,7 @@ export function mergeChanges(changes = [], patches = []) {
       additions: patch?.additions || 0,
       deletions: patch?.deletions || 0,
       patch: patch || null,
-      untracked: state.code === "A" && !patch,
+      untracked,
     });
   }
   for (const patch of patches) {

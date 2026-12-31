@@ -43,6 +43,7 @@ func (e *Engine) AcquireConversationCLI(ctx context.Context, id, root string) (r
 	if err != nil {
 		return nil, nil, err
 	}
+	env.interruptPrewarm()
 	env.nodeMu.Lock()
 	if env.activeExecutions.Load() > 0 || run.HasActiveNode() || e.workspaceTerminals.HasRunScope(id) {
 		env.nodeMu.Unlock()

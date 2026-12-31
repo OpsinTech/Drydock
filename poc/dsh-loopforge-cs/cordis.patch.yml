@@ -1,0 +1,3 @@
+- insert:
+    - id: loopforge-cs
+      name: '@team/loopforge-dsh-cs'

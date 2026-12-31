@@ -15,6 +15,7 @@ import (
 
 	"agentflow/internal/domain"
 	"agentflow/internal/engine"
+	"agentflow/internal/locale"
 	"agentflow/internal/runtime"
 	"github.com/gin-gonic/gin"
 )
@@ -327,5 +328,33 @@ func TestFailedSharedGenerationSnapshotKeepsCauseAndRetryHistory(t *testing.T) {
 				t.Fatalf("retry overwrote diagnostics: %+v", report)
 			}
 		})
+	}
+}
+
+// An intranet gateway or a missing hosts entry makes the provider answer with
+// HTML instead of an SSE stream; DeepSeek Harness reports that as a stream that
+// ended without finish_reason. It must not be folded into a generic failure.
+func TestAssistantFailureClassifiesStreamWithoutFinishReason(t *testing.T) {
+	err := errors.New("DeepSeek Harness 运行结束：error; stderr=dsh: TRANSPORT: Stream ended without finish_reason")
+
+	zh := classifyAssistantFailure(context.Background(), err)
+	if zh.Code != "STREAM_INCOMPLETE" || zh.Phase != "connection" {
+		t.Fatalf("chinese classification = %s/%s, want STREAM_INCOMPLETE/connection", zh.Code, zh.Phase)
+	}
+	if !strings.Contains(zh.Message, "finish_reason") || !strings.Contains(zh.Suggestion, "AGENTFLOW_DOCKER_EXTRA_HOSTS") {
+		t.Fatalf("chinese message/suggestion = %q / %q", zh.Message, zh.Suggestion)
+	}
+
+	en := classifyAssistantFailure(locale.WithContext(context.Background(), locale.English), err)
+	if en.Code != "STREAM_INCOMPLETE" || en.Phase != "connection" {
+		t.Fatalf("english classification = %s/%s, want STREAM_INCOMPLETE/connection", en.Code, en.Phase)
+	}
+	if !strings.Contains(en.Message, "finish_reason") || !strings.Contains(en.Suggestion, "AGENTFLOW_DOCKER_EXTRA_HOSTS") {
+		t.Fatalf("english message/suggestion = %q / %q", en.Message, en.Suggestion)
+	}
+
+	status, message := assistantGenerationFailure(context.Background(), err)
+	if status != http.StatusBadGateway || !strings.Contains(message, "finish_reason") {
+		t.Fatalf("status=%d message=%q, want %d with finish_reason", status, message, http.StatusBadGateway)
 	}
 }

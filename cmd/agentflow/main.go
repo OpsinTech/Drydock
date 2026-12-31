@@ -172,6 +172,26 @@ func main() {
 	sandboxes.ConfigureDockerImageCache(database.Net + "\x00" + database.Addr + "\x00" + database.DBName)
 	e := engine.New(s, sandboxes)
 	host, _ := os.Hostname()
+	executeRuns := role != "api"
+	if role == "all" {
+		if raw := strings.TrimSpace(os.Getenv("AGENTFLOW_EXECUTE_RUNS")); raw != "" {
+			parsed, parseErr := strconv.ParseBool(raw)
+			if parseErr != nil {
+				log.Fatalf("invalid AGENTFLOW_EXECUTE_RUNS %q", raw)
+			}
+			executeRuns = parsed
+		}
+	}
+	workspaceHost := ""
+	if executeRuns {
+		resolved, nodeErr := runtime.ResolveWorkspaceNodeID(root, host)
+		if nodeErr != nil {
+			log.Printf("resolve workspace node id failed, falling back to hostname %q: %v", host, nodeErr)
+			workspaceHost = host
+		} else {
+			workspaceHost = resolved
+		}
+	}
 	instanceID := strings.TrimSpace(os.Getenv("AGENTFLOW_INSTANCE_ID"))
 	if instanceID == "" {
 		instanceID = fmt.Sprintf("%s-%s-%d", role, host, os.Getpid())
@@ -184,17 +204,7 @@ func main() {
 		}
 		leaseTTL = parsed
 	}
-	executeRuns := role != "api"
-	if role == "all" {
-		if raw := strings.TrimSpace(os.Getenv("AGENTFLOW_EXECUTE_RUNS")); raw != "" {
-			parsed, parseErr := strconv.ParseBool(raw)
-			if parseErr != nil {
-				log.Fatalf("invalid AGENTFLOW_EXECUTE_RUNS %q", raw)
-			}
-			executeRuns = parsed
-		}
-	}
-	e.ConfigureExecution(instanceID, host, leaseTTL, executeRuns)
+	e.ConfigureExecution(instanceID, workspaceHost, leaseTTL, executeRuns)
 	e.ConfigureCloudRunnerPool(engine.CloudRunnerPool{
 		Label:    os.Getenv("AGENTFLOW_CLOUD_RUNNER_LABEL"),
 		Projects: engine.ParseCloudRunnerProjects(os.Getenv("AGENTFLOW_CLOUD_RUNNER_PROJECTS")),
@@ -203,9 +213,11 @@ func main() {
 		Required: strings.EqualFold(strings.TrimSpace(os.Getenv("AGENTFLOW_LOCAL_EXECUTION")), "false"),
 	})
 	attachPreviewStore(e, s)
-	log.Printf("engine instance=%s role=%s execute_runs=%t run_lease_ttl=%s", instanceID, role, executeRuns, leaseTTL)
+	log.Printf("engine instance=%s role=%s workspace_host=%s execute_runs=%t run_lease_ttl=%s", instanceID, role, workspaceHost, executeRuns, leaseTTL)
 	claimCtx, stopClaim := context.WithCancel(context.Background())
 	defer stopClaim()
+	maintenanceCtx, stopMaintenance := context.WithCancel(context.Background())
+	defer stopMaintenance()
 	endpoints, err := config.LoadEndpoints(role, strings.TrimSpace(*addr))
 	if err != nil {
 		log.Fatal(err)
@@ -280,7 +292,7 @@ func main() {
 
 	// Configure control endpoints and wire the API's Runner transport before
 	// claiming work: startup must not execute nodes against an unconfigured engine.
-	e.StartMaintenance(claimCtx)
+	e.StartMaintenance(maintenanceCtx)
 	if executeRuns {
 		e.StartClaimLoop(claimCtx)
 	}
@@ -319,6 +331,7 @@ func main() {
 			}
 		}()
 		stopClaim()
+		stopMaintenance()
 		background.StopClaiming()
 		if syncSvc != nil {
 			syncSvc.StopMRStateSync()
@@ -352,6 +365,8 @@ func main() {
 		if agentToolSrv != nil {
 			_ = agentToolSrv.Shutdown(shutdownCtx)
 		}
+		e.StopMaintenance(shutdownCtx)
+		e.DetachRunEnvironments()
 		s.Close()
 		close(stopped)
 	}()

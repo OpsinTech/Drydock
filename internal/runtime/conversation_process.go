@@ -77,6 +77,11 @@ type ConversationCommand struct {
 }
 
 func ConversationCommandFor(command CommandSpec, credentials RunCredentials) *ConversationCommand {
+	// The compatibility opt-in is read on the platform host, so it must travel
+	// with the command: a remote runner never sees the operator's environment.
+	if slices.Contains(command.CredentialBindings, BindClaudeCode) && ClaudeCompatDisableBetasEnabled() {
+		credentials.ClaudeCode.DisableBetas = true
+	}
 	return &ConversationCommand{Argv: command.Argv, Provider: command.Provider, Bindings: command.CredentialBindings, Environment: CommandEnvironment(command), ExtraCredentialEnv: command.ExtraCredentialEnv, AgentCLI: command.AgentCLI, Credentials: credentials, Interactive: command.Stdin != nil}
 }
 

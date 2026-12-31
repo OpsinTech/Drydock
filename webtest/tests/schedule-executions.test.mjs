@@ -349,11 +349,11 @@ test('execution dashboard reports empty, error and duration states', async (t) =
   await app.evaluate(`selectAIScheduleTab('executions')`);
   await settle();
   const list = app.document.querySelector('#scheduleExecList');
-  assert.match(list.textContent, /读取执行记录失败：db down/);
+  assert.match(list.textContent, /读取调度记录失败：db down/);
   fail = false;
   list.querySelector('[data-retry-exec]').click();
   await settle();
-  assert.match(list.textContent, /还没有执行记录/);
+  assert.match(list.textContent, /还没有调度记录/);
   assert.equal(app.document.querySelector('#aiScheduleExecCount').hidden, true);
   assert.equal(app.evaluate(`scheduleExecDurationLabel(400)`), '<1 秒');
   assert.equal(app.evaluate(`scheduleExecDurationLabel(42000)`), '42 秒');

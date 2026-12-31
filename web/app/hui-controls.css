@@ -170,7 +170,7 @@ input[type="checkbox"]:not([role="switch"], .hui-switch, .task-checkbox, .pa-swi
 }
 input[type="checkbox"]:not([role="switch"], .hui-switch, .task-checkbox, .pa-switch-wrap > input, .pa-sw-custom input, [data-native], [data-native] *):indeterminate::after { content: ""; position: absolute; top: 6.2px; left: 3px; right: 3px; height: 1.6px; border-radius: 2px; background: #fff; }
 input[type="radio"]:not(.pa-sw-custom input, [data-native], [data-native] *):checked { border: 5px solid var(--hui-accent); background: var(--hui-surface); }
-html[data-theme="dark"] input[type="checkbox"]:not([role="switch"], .hui-switch, .task-checkbox, .pa-switch-wrap > input, .pa-sw-custom input, [data-native], [data-native] *):is(:checked, :indeterminate)::after { background: #141417; }
+html[data-theme="dark"] input[type="checkbox"]:not([role="switch"], .hui-switch, .task-checkbox, .pa-switch-wrap > input, .pa-sw-custom input, [data-native], [data-native] *):is(:checked, :indeterminate)::after { background: var(--hui-on-accent); }
 input[type="checkbox"]:not([role="switch"], .hui-switch, .task-checkbox, .pa-switch-wrap > input, .pa-sw-custom input, [data-native], [data-native] *):focus-visible,
 input[type="radio"]:not(.pa-sw-custom input, [data-native], [data-native] *):focus-visible { outline: 2px solid color-mix(in srgb, var(--hui-accent) 55%, transparent); outline-offset: 2px; }
 input[type="checkbox"]:not([role="switch"], .hui-switch, .task-checkbox, .pa-switch-wrap > input, .pa-sw-custom input, [data-native], [data-native] *):disabled,
@@ -223,7 +223,7 @@ input[type="checkbox"]:is([role="switch"], .hui-switch):not(.pa-switch-wrap > in
   width: min(440px, calc(100vw - 32px));
   padding: 20px;
   border: 1px solid var(--hui-border);
-  border-radius: 14px;
+  border-radius: 10px;
   background: var(--hui-surface);
   box-shadow: var(--hui-popover-shadow);
   color: var(--hui-text);
@@ -269,7 +269,7 @@ input[type="checkbox"]:is([role="switch"], .hui-switch):not(.pa-switch-wrap > in
 #confirmModal .confirm-modal-footer .button.primary:hover { border-color: var(--hui-accent-hover); background: var(--hui-accent-hover); }
 #confirmModal .confirm-modal-footer .button.danger-btn { border-color: var(--hui-error); background: var(--hui-error); color: #fff; }
 #confirmModal .confirm-modal-footer .button.danger-btn:hover { border-color: color-mix(in srgb, var(--hui-error) 86%, #000); background: color-mix(in srgb, var(--hui-error) 86%, #000); }
-html[data-theme="dark"] #confirmModal .confirm-modal-footer .button:is(.primary, .danger-btn) { color: #141417; }
+html[data-theme="dark"] #confirmModal .confirm-modal-footer .button:is(.primary, .danger-btn) { color: var(--hui-on-accent); }
 @keyframes huiScrimIn { from { opacity: 0; } to { opacity: 1; } }
 @keyframes huiDialogIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 
@@ -318,7 +318,7 @@ html[data-theme="dark"] #confirmModal .confirm-modal-footer .button:is(.primary,
 .hui-date-day.is-today { box-shadow: inset 0 0 0 1px var(--hui-border-strong); }
 .hui-date-day.is-selected,
 .hui-date-day.is-selected:hover { background: var(--hui-accent); color: var(--hui-on-accent); }
-html[data-theme="dark"] .hui-date-day.is-selected { color: #141417; }
+html[data-theme="dark"] .hui-date-day.is-selected { color: var(--hui-on-accent); }
 .hui-date-day:disabled { opacity: .35; background: transparent; cursor: not-allowed; }
 .hui-date-foot { display: flex; justify-content: space-between; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--hui-border); }
 .hui-date-action { height: 26px; padding: 0 6px; border: 0; border-radius: 6px; background: transparent; color: var(--hui-accent); font: 500 12.5px/1 var(--hui-sans); cursor: pointer; }

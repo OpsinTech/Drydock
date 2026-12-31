@@ -69,6 +69,15 @@ func httpCredentialForCommand(ctx context.Context, args []string) (credential HT
 	return credential, endpoint, u
 }
 
+// HTTPCredentialForRemote reports the credential attached to ctx for remote.
+func HTTPCredentialForRemote(ctx context.Context, remote string) (HTTPCredential, bool) {
+	credential, endpoint, _ := httpCredentialForCommand(ctx, []string{remote})
+	if endpoint.Scope() == "" || credential.Token == "" {
+		return HTTPCredential{}, false
+	}
+	return credential, true
+}
+
 const (
 	gitHTTPHostEnv    = "AGENTFLOW_GIT_HTTP_HOST"
 	gitHTTPURLHostEnv = "AGENTFLOW_GIT_HTTP_URL_HOST"

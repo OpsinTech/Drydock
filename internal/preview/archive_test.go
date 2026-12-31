@@ -257,3 +257,40 @@ func TestRewritePreviewHTMLInjectsBackend(t *testing.T) {
 		t.Fatalf("empty backend must not inject: %s", plain)
 	}
 }
+
+func TestArchiveDirRootSkipsWorkspaceMeta(t *testing.T) {
+	workspace := t.TempDir()
+	writePreviewFixture(t, workspace, "index.html", "<html><body>root proto</body></html>")
+	writePreviewFixture(t, workspace, "styles.css", "body{margin:0}")
+	writePreviewFixture(t, workspace, "assets/app.js", "console.log('root')")
+	writePreviewFixture(t, workspace, ".git/config", "[core]")
+	writePreviewFixture(t, workspace, "node_modules/pkg/index.js", "module.exports=1")
+	writePreviewFixture(t, workspace, ".env", "SECRET=1")
+	writePreviewFixture(t, workspace, ".agentflow/state.json", "{}")
+	limits := Limits{MaxFiles: 20, MaxCompressed: 1 << 20, MaxExpanded: 1 << 20}
+	var buf bytes.Buffer
+	res, err := ArchiveDir(workspace, ".", "index.html", limits, &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.FileCount != 3 {
+		t.Fatalf("root archive file count = %d, want 3", res.FileCount)
+	}
+	inspected, err := InspectTarZst(bytes.NewReader(buf.Bytes()), "index.html", limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inspected.FileCount != 3 {
+		t.Fatalf("inspected file count = %d, want 3", inspected.FileCount)
+	}
+	for _, keep := range []string{"index.html", "assets/app.js"} {
+		if _, err := ReadTarZstMember(bytes.NewReader(buf.Bytes()), keep, limits); err != nil {
+			t.Fatalf("expected member %s: %v", keep, err)
+		}
+	}
+	for _, skip := range []string{".git/config", "node_modules/pkg/index.js", ".env", ".agentflow/state.json"} {
+		if _, err := ReadTarZstMember(bytes.NewReader(buf.Bytes()), skip, limits); err == nil {
+			t.Fatalf("workspace metadata member %s should be excluded", skip)
+		}
+	}
+}

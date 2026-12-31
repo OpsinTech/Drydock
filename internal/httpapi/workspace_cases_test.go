@@ -557,8 +557,24 @@ func TestWorkspaceDeletedFileCancelledSearchAndTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	if rec := cvBRequest(t, f, http.MethodGet,
-		"/api/runs/"+run.ID+"/workspace/diff?path=deleted.txt", nil, true); rec.Code != http.StatusNotFound {
+		"/api/runs/"+run.ID+"/workspace/diff?path=deleted.txt", nil, true); rec.Code != http.StatusOK {
 		t.Fatalf("deleted diff = %d: %s", rec.Code, rec.Body.String())
+	} else {
+		var payload struct {
+			Original string `json:"original"`
+			Modified string `json:"modified"`
+			Diff     string `json:"diff"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload.Original != "tracked\n" || payload.Modified != "" || !strings.Contains(payload.Diff, "deleted.txt") {
+			t.Fatalf("deleted diff payload = %+v", payload)
+		}
+	}
+	if rec := cvBRequest(t, f, http.MethodGet,
+		"/api/runs/"+run.ID+"/workspace/diff?path=missing.txt", nil, true); rec.Code != http.StatusNotFound {
+		t.Fatalf("missing diff = %d: %s", rec.Code, rec.Body.String())
 	}
 	cvBWrite(t, filepath.Join(root, "live.txt"), []byte("tracked\n"))
 
